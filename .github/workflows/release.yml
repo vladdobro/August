@@ -92,4 +92,7 @@ jobs:
       - name: Build and publish installers to GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # electron-builder silently skips uploads (job stays green) to a release published over 2 hours ago,
+          # so a late re-run of one failed platform would build the installers and then drop them.
+          EP_GH_IGNORE_TIME: "true"
         run: npm run electron:dist -- ${{ matrix.args }} --publish always
