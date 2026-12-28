@@ -46,12 +46,6 @@ describe('parseLiveControlFrame', () => {
     expect(parseLiveControlFrame(JSON.stringify({ type: 'attach-capture', captureId: 42 }))).toBeNull();
   });
 
-  test('config frame', () => {
-    expect(parseLiveControlFrame(JSON.stringify({ type: 'config', engine: 'groq' })))
-      .toEqual({ type: 'config', engine: 'groq' });
-    expect(parseLiveControlFrame(JSON.stringify({ type: 'config', engine: 'foo' }))).toBeNull();
-  });
-
   test('simple control frames and invalid input', () => {
     expect(parseLiveControlFrame(JSON.stringify({ type: 'pause' }))).toEqual({ type: 'pause' });
     expect(parseLiveControlFrame(JSON.stringify({ type: 'resume' }))).toEqual({ type: 'resume' });

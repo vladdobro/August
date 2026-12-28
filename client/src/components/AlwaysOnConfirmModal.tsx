@@ -27,7 +27,7 @@ const AlwaysOnConfirmModal: React.FC<Props> = ({ budgetUsd, busy, error, onCance
   });
 
   return createPortal(
-    <div className="groq-setup-backdrop" onClick={(e) => { e.stopPropagation(); onCancel(); }}>
+    <div className="consent-modal-backdrop" onClick={(e) => { e.stopPropagation(); onCancel(); }}>
       <div className="settings-confirm-card" role="dialog" aria-modal="true" aria-labelledby="ai-always-title" onClick={(e) => e.stopPropagation()}>
         <div className="settings-confirm-title" id="ai-always-title">Turn on Always-on Claude?</div>
         <p className="settings-confirm-text">
@@ -38,12 +38,12 @@ const AlwaysOnConfirmModal: React.FC<Props> = ({ budgetUsd, busy, error, onCance
           <input type="checkbox" autoFocus checked={checked} onChange={(e) => setChecked(e.target.checked)} />
           <span>I understand the whole conversation leaves this computer</span>
         </label>
-        {error && <div className="groq-setup-error">{error}</div>}
-        <div className="groq-setup-actions">
-          <button type="button" className="groq-setup-btn" onClick={onCancel}>Cancel</button>
+        {error && <div className="consent-modal-error">{error}</div>}
+        <div className="consent-modal-actions">
+          <button type="button" className="consent-modal-btn" onClick={onCancel}>Cancel</button>
           <button
             type="button"
-            className="groq-setup-btn groq-setup-btn--primary settings-confirm-btn--danger"
+            className="consent-modal-btn consent-modal-btn--primary settings-confirm-btn--danger"
             disabled={!checked || busy}
             onClick={onConfirm}
           >

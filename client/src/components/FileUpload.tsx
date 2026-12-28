@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { sendActionItemsToPraxis, uploadAudio, uploadDualAudio, uploadDualAudioWithCapture, fetchCaptureCapabilities, startServerCapture, stopServerCapture, transcribeFromUrl, type UploadProgress } from '../api';
-import type { ActionItem, CaptureCapabilities, MuteInterval, Participants, ServerCapture, TranscriptionLanguage } from '../types';
+import type { ActionItemsOffReason, ActionItem, CaptureCapabilities, MuteInterval, Participants, ServerCapture, TranscriptionLanguage } from '../types';
 import { useTheme } from '../theme';
 import RecordingModePicker, { type RecordingMode } from './RecordingModePicker';
 import LanguagePicker from './LanguagePicker';
@@ -13,7 +13,7 @@ import { isMacPlatform } from './live/platform';
 import { assistantStore, useCopilotHintCount, type AssistantTransport } from '../services/assistantStore';
 import { liveColumnsStore } from '../services/liveColumnsStore';
 import LiveTranscriptPanel, { type LiveLine, type LiveStatus } from './LiveTranscriptPanel';
-import { LiveTranscriptionClient, type LiveActionItemsState, type LiveEngine } from '../services/liveTranscriptionClient';
+import { LiveTranscriptionClient, type LiveActionItemsState } from '../services/liveTranscriptionClient';
 import { saveRecordingProgress, getRecoveredRecording, clearRecoveredRecording, type RecoveredRecording } from '../services/recordingRecovery';
 import { DEFAULT_PREFERENCES, resolveSystemAudioSource, type UserPreferences } from '../services/preferences';
 import { shouldAutoEnableLive } from '../services/compact';
@@ -33,8 +33,6 @@ const BAR_BASE_HEIGHT = [14, 8, 12, 6, 15, 10, 7, 13, 6, 11, 9, 14];
 interface FileUploadProps {
   onUploaded: () => void;
   onRecordingChange?: (recording: boolean) => void;
-  groqAvailable?: boolean;
-  onGroqKeySaved?: () => void;
   preferences?: UserPreferences;
   onPreferenceChange?: (patch: Partial<UserPreferences>) => void;
   audioDevicesFromApp?: MediaDeviceInfo[];
@@ -65,7 +63,7 @@ function formatBytes(bytes: number): string {
   return `${Math.round(bytes / (1024 * 1024))} MB`;
 }
 
-const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, groqAvailable, onGroqKeySaved, preferences, onPreferenceChange, audioDevicesFromApp, captureCapabilities, onCaptureCapabilitiesChange, onOpenSettings, desktopToggleRequest, onDesktopToggleHandled }) => {
+const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, preferences, onPreferenceChange, audioDevicesFromApp, captureCapabilities, onCaptureCapabilitiesChange, onOpenSettings, desktopToggleRequest, onDesktopToggleHandled }) => {
   const { theme, toggle: toggleTheme } = useTheme();
   const [language, setLanguage] = useState<TranscriptionLanguage>('ru');
   const [isDragging, setIsDragging] = useState(false);
@@ -92,6 +90,9 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   const [liveStatus, setLiveStatus] = useState<LiveStatus>('connecting');
   const [liveError, setLiveError] = useState<string | null>(null);
   const [liveWarning, setLiveWarning] = useState<string | null>(null);
+  // AUG-218: kept apart from liveWarning, so a recovery clears only this notice and not e.g. "System audio not attached".
+  const [liveChunksFailing, setLiveChunksFailing] = useState(false);
+  const liveTextFailing = liveActive && liveStatus === 'listening' && liveChunksFailing;
   const [liveMicUnavailable, setLiveMicUnavailable] = useState(false);
   // Compact Mode: the mic or shared system-audio track died and could not be recovered.
   const [captureLost, setCaptureLost] = useState(false);
@@ -118,7 +119,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   // AUG-165: action items + participants of the current live recording (persisted server-side by liveKey).
   const [liveActionItems, setLiveActionItems] = useState<ActionItem[]>([]);
   const [liveActionEnabled, setLiveActionEnabled] = useState<boolean | null>(null);
-  const [liveActionOffReason, setLiveActionOffReason] = useState<'groq' | 'items' | 'manual' | null>(null);
+  const [liveActionOffReason, setLiveActionOffReason] = useState<ActionItemsOffReason | null>(null);
   const [liveParticipants, setLiveParticipants] = useState<Participants>({ me: '', them: '' });
   const liveParticipantsRef = useRef<Participants>({ me: '', them: '' });
   // AUG-208: default Praxis project for auto-binding the ASSISTANT column at meeting start (ref: start callbacks have stable deps).
@@ -128,7 +129,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   const [praxisExport, setPraxisExport] = useState<{ ids: string[]; mode: 'separate' | 'common'; liveKey: string } | null>(null);
   const recordingLiveSourceRef = useRef<{ micStream: MediaStream | null; systemStream: MediaStream | null; captureId: string | null } | null>(null); // AUG-188: what Start Live Text needs, kept for the whole recording
   const liveKeyHolderRef = useRef<{ key: string | null } | null>(null); // AUG-188: the upload reads the key from this holder
-  const liveStartArgsRef = useRef<{ micStream: MediaStream | null; systemStream: MediaStream | null; engine: LiveEngine; captureId: string | null } | null>(null);
+  const liveStartArgsRef = useRef<{ micStream: MediaStream | null; systemStream: MediaStream | null; captureId: string | null } | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -314,7 +315,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   const applyActionItems = useCallback((st: LiveActionItemsState) => {
     setLiveActionItems(st.items);
     setLiveActionEnabled(st.enabled);
-    setLiveActionOffReason(st.enabled ? null : st.manual ? 'manual' : st.groqText ? 'items' : 'groq');
+    setLiveActionOffReason(st.offReason);
     setLiveParticipants(st.participants);
     liveParticipantsRef.current = st.participants;
   }, []);
@@ -348,11 +349,12 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   }, [applyActionItems]);
 
   const startLiveTranscription = useCallback(
-    (micStream: MediaStream | null, systemStream: MediaStream | null, engine: LiveEngine = 'local', captureId: string | null = null, keepLines = false) => {
+    (micStream: MediaStream | null, systemStream: MediaStream | null, captureId: string | null = null, keepLines = false) => {
       stopMeetingSocket(); // AUG-200: the Live socket takes over the same liveKey
       if (!keepLines) { setLiveLines([]); setLiveActionEnabled(null); setLiveActionOffReason(null); } // items arrive from the server on subscribe
       setLiveError(null);
       setLiveWarning(null);
+      setLiveChunksFailing(false);
       setLiveMicUnavailable(false);
       setLiveStatus('connecting');
       setLiveActive(true);
@@ -370,17 +372,6 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
             return [...prev, { speaker, text, parts: [part] }];
           });
         },
-        // AUG-164: online text correction replaces a settled chunk in place (memory only — never saved).
-        onCorrection: (id, text) => {
-          setLiveLines((prev) => {
-            const idx = prev.findIndex((l) => l.parts?.some((p) => p.id === id));
-            if (idx < 0) return prev;
-            const parts = prev[idx].parts!.map((p) => (p.id === id ? { ...p, text, correctedAt: Date.now(), original: p.original ?? p.text } : p));
-            const updated = [...prev];
-            updated[idx] = { ...prev[idx], parts, text: parts.map((p) => p.text).join(' ') };
-            return updated;
-          });
-        },
         onActionItems: applyActionItems,
         // AUG-199: assistant frames feed the store; the tabs are (re)opened once the socket is ready.
         onAssistant: (frame) => assistantStore.applyFrame(frame),
@@ -389,6 +380,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
         onStatusChange: setLiveStatus,
         onError: setLiveError,
         onWarning: setLiveWarning,
+        onHealth: setLiveChunksFailing,
         onMicUnavailable: () => setLiveMicUnavailable(true),
       });
       liveClientRef.current = client;
@@ -396,12 +388,12 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
       assistantStore.setLive(true, true);
       assistantStore.autoOpenDefault(defaultPraxisProjectRef.current);
       void assistantStore.refreshStatus();
-      client.start(micStream, systemStream, language, engine, captureId, liveKeyRef.current, liveParticipantsRef.current, micStartedAtRef.current || null);
+      client.start(micStream, systemStream, language, captureId, liveKeyRef.current, liveParticipantsRef.current, micStartedAtRef.current || null);
     },
     [language, stopMeetingSocket, applyActionItems],
   );
 
-  const startRecording = useCallback(async (liveMode: boolean = false, engine: LiveEngine = 'local') => {
+  const startRecording = useCallback(async (liveMode: boolean = false) => {
     setError(null);
     setCaptureNotice(null);
     setCaptureLost(false);
@@ -413,7 +405,6 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
     // Compact Mode "Always live transcript": a Default recording gets Live too (desktop only; saved recordingMode untouched).
     const autoLive = !liveMode && shouldAutoEnableLive(preferences ?? {}, Boolean(window.august));
     const useLive = liveMode || autoLive;
-    const liveEngine: LiveEngine = autoLive ? (preferences?.liveEngine === 'groq' && groqAvailable ? 'groq' : 'local') : engine;
     // AUG-165: one key per live recording; the upload carries it so the server moves the collected action items into the session.
     // AUG-200: every recording has a key: Default recordings keep manual / assistant items too.
     const recordingLiveKey = crypto.randomUUID();
@@ -753,8 +744,8 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
 
       recordingLiveSourceRef.current = { micStream: recordStream, systemStream: liveSystemStream, captureId: serverCapture?.captureId ?? null };
       if (useLive) {
-        liveStartArgsRef.current = { micStream: recordStream, systemStream: liveSystemStream, engine: liveEngine, captureId: serverCapture?.captureId ?? null };
-        startLiveTranscription(recordStream, liveSystemStream, liveEngine, serverCapture?.captureId ?? null);
+        liveStartArgsRef.current = { micStream: recordStream, systemStream: liveSystemStream, captureId: serverCapture?.captureId ?? null };
+        startLiveTranscription(recordStream, liveSystemStream, serverCapture?.captureId ?? null);
       } else startMeetingSocket();
     } catch (err) {
       recordCtxRef.current?.close().catch(() => {});
@@ -763,7 +754,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
         'Could not access audio device: ' + ((err as Error).message || 'unknown error'),
       );
     }
-  }, [language, onUploaded, selectedMicId, captureSystemAudio, startLiveTranscription, startMeetingSocket, preferences?.systemAudioSource, captureCapabilities, onCaptureCapabilitiesChange, preferences?.compactEnabled, preferences?.compactMode, preferences?.liveEngine, groqAvailable]);
+  }, [language, onUploaded, selectedMicId, captureSystemAudio, startLiveTranscription, startMeetingSocket, preferences?.systemAudioSource, captureCapabilities, onCaptureCapabilitiesChange, preferences?.compactEnabled, preferences?.compactMode]);
 
   // AUG-181: stable toggle, refs only; ignored when not recording.
   const setMicMute = useCallback((next: boolean) => {
@@ -902,10 +893,9 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   // Quick start with saved defaults — shared by the long-press gesture and the desktop hotkey/tray toggle.
   const quickStartRecording = useCallback(() => {
     const mode = preferences?.recordingMode || 'default';
-    const engine = preferences?.liveEngine || 'local';
-    void startRecording(mode === 'live', engine);
+    void startRecording(mode === 'live');
     setShowDefaultsInfo(true);
-  }, [preferences?.recordingMode, preferences?.liveEngine, startRecording]);
+  }, [preferences?.recordingMode, startRecording]);
 
   // AUG-182: End Meeting on the circuit center node is hold-to-stop (1.5 s), never a click.
   const endHold = useHoldToStop<HTMLButtonElement>({ onComplete: stopRecording, disabled: !isRecording || isUploading });
@@ -957,9 +947,9 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
   }, [desktopToggleRequest]);
 
   const handleModeSelect = useCallback(
-    (mode: RecordingMode, engine?: LiveEngine) => {
+    (mode: RecordingMode) => {
       setShowModePicker(false);
-      void startRecording(mode === 'live', engine);
+      void startRecording(mode === 'live');
     },
     [startRecording],
   );
@@ -996,6 +986,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
     setLiveLines([]);
     setLiveError(null);
     setLiveWarning(null);
+    setLiveChunksFailing(false);
     setLiveMicUnavailable(false);
   }, [startMeetingSocket]);
 
@@ -1053,16 +1044,15 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
     const args = liveStartArgsRef.current;
     if (!args || !liveClientRef.current) return;
     liveClientRef.current.stop();
-    startLiveTranscription(args.micStream, args.systemStream, args.engine, args.captureId, true);
+    startLiveTranscription(args.micStream, args.systemStream, args.captureId, true);
   }, [startLiveTranscription]);
 
-  // AUG-188: Start Live Text again — after Stop Live Text or in a recording started without Live. Saved engine, empty window;
+  // AUG-188: Start Live Text again — after Stop Live Text or in a recording started without Live. Empty window;
   // the recording and the server capture keep running (attach-capture re-attaches, same path as Retry).
   const handleLiveRestart = useCallback(() => {
     const src = recordingLiveSourceRef.current;
     const rec = mediaRecorderRef.current;
     if (!src || liveClientRef.current || !rec || rec.state !== 'recording') return;
-    const engine: LiveEngine = preferences?.liveEngine === 'groq' && groqAvailable ? 'groq' : 'local';
     if (!liveKeyRef.current) {
       const key = crypto.randomUUID();
       liveKeyRef.current = key;
@@ -1070,9 +1060,9 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
       liveParticipantsRef.current = { me: '', them: '' };
       setLiveParticipants({ me: '', them: '' });
     }
-    liveStartArgsRef.current = { micStream: src.micStream, systemStream: src.systemStream, engine, captureId: src.captureId };
-    startLiveTranscription(src.micStream, src.systemStream, engine, src.captureId);
-  }, [preferences?.liveEngine, groqAvailable, startLiveTranscription]);
+    liveStartArgsRef.current = { micStream: src.micStream, systemStream: src.systemStream, captureId: src.captureId };
+    startLiveTranscription(src.micStream, src.systemStream, src.captureId);
+  }, [startLiveTranscription]);
 
   // Compact Mode bridge: publish a snapshot for the widgets and register stable actions (latest callbacks via ref).
   useEffect(() => {
@@ -1082,6 +1072,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
       lines: liveLines,
       liveStatus: liveActive ? liveStatus : null,
       liveError,
+      liveTextFailing,
       captureLost,
       elapsedSeconds,
       levels: audioLevels,
@@ -1095,7 +1086,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
       micMuted,
       mutedHint: mutedSpeechHint,
     });
-  }, [isRecording, liveActive, liveLines, liveStatus, liveError, captureLost, elapsedSeconds, audioLevels, captureSystemAudio, preferences?.skipClearConfirmation, liveActionItems, liveParticipants, liveActionEnabled, liveActionOffReason, meetingActive, micMuted, mutedSpeechHint]);
+  }, [isRecording, liveActive, liveLines, liveStatus, liveError, liveTextFailing, captureLost, elapsedSeconds, audioLevels, captureSystemAudio, preferences?.skipClearConfirmation, liveActionItems, liveParticipants, liveActionEnabled, liveActionOffReason, meetingActive, micMuted, mutedSpeechHint]);
 
   const compactActionsRef = useRef({ stopRecording, handleLivePause, handleLiveResume, handleLiveStop, handleLiveRetry, handleLiveRestart, handleLiveCopyAll, handleLiveCopyAndClear, handleLiveClearAll, handleActionAdd, handleActionEdit, handleActionDelete, setMicMute });
   compactActionsRef.current = { stopRecording, handleLivePause, handleLiveResume, handleLiveStop, handleLiveRetry, handleLiveRestart, handleLiveCopyAll, handleLiveCopyAndClear, handleLiveClearAll, handleActionAdd, handleActionEdit, handleActionDelete, setMicMute };
@@ -1345,7 +1336,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
         </button>
 
         {showModePicker && (
-          <RecordingModePicker onSelect={handleModeSelect} onClose={() => setShowModePicker(false)} groqAvailable={groqAvailable} onGroqKeySaved={onGroqKeySaved} />
+          <RecordingModePicker onSelect={handleModeSelect} onClose={() => setShowModePicker(false)} />
         )}
       </div>
 
@@ -1483,6 +1474,7 @@ const FileUpload: React.FC<FileUploadProps> = ({ onUploaded, onRecordingChange, 
           status={liveStatus}
           error={liveError}
           warning={liveWarning}
+          textFailing={liveTextFailing}
           micUnavailable={liveMicUnavailable}
           onPause={handleLivePause}
           onResume={handleLiveResume}

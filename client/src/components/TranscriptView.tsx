@@ -1,6 +1,6 @@
 import React, { useMemo, useState, useRef, useEffect } from 'react';
 import type { ActionItem, ActionItemsFile, CorrectionItem, CorrectionStatus, SessionMetadata } from '../types';
-import { sendActionItemsToPraxis, addActionItem, deleteActionItem, fetchActionItems, fetchCorrectedTranscript, fetchCorrections, fetchGroqTextStatus, fetchLlmStatus, setAllCorrectionsStatus, setCorrectionStatus, updateActionItem } from '../api';
+import { sendActionItemsToPraxis, addActionItem, deleteActionItem, fetchActionItems, fetchCorrectedTranscript, fetchCorrections, fetchLlmStatus, setAllCorrectionsStatus, setCorrectionStatus, updateActionItem } from '../api';
 import PraxisModal from './PraxisModal';
 import ConfidenceBadge from './ConfidenceBadge';
 import ActionItemsPanel, { type ActionItemSourceNav } from './ActionItemsPanel';
@@ -361,8 +361,8 @@ const NamePopup: React.FC<{ session: SessionMetadata; onRename: (title: string) 
   // The waiting line is shown only when a text model can actually produce a suggestion.
   useEffect(() => {
     let alive = true;
-    Promise.all([fetchLlmStatus().catch(() => null), fetchGroqTextStatus().catch(() => null)]).then(([llm, groq]) => {
-      if (alive) setTextModelOn((!!llm && llm.enabled && llm.install === 'ready') || !!groq?.enabled);
+    fetchLlmStatus().catch(() => null).then((llm) => {
+      if (alive) setTextModelOn(!!llm && llm.enabled && llm.install === 'ready');
     });
     return () => { alive = false; };
   }, []);

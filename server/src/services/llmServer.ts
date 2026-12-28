@@ -69,7 +69,7 @@ function touch(): void {
   idleTimer.unref();
 }
 
-function findFreePort(): Promise<number> {
+export function findFreePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.once('error', reject);
@@ -286,7 +286,7 @@ export async function cleanupOrphanedLlmServer(): Promise<void> {
         } catch {
           alive = false;
         }
-        if (alive && isLlamaServerProcess(pid)) {
+        if (alive && isProcessNamed(pid, 'llama-server')) {
           process.kill(pid);
           console.log(`[llm] killed orphaned llama-server pid=${pid}`);
         }
@@ -302,15 +302,15 @@ export async function cleanupOrphanedLlmServer(): Promise<void> {
   }
 }
 
-function isLlamaServerProcess(pid: number): boolean {
+export function isProcessNamed(pid: number, name: 'llama-server' | 'whisper-server'): boolean {
   try {
     if (process.platform === 'win32') {
       const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { encoding: 'utf8', windowsHide: true });
-      return out.toLowerCase().includes('llama-server.exe');
+      return out.toLowerCase().includes(`${name}.exe`);
     }
     if (process.platform === 'darwin') {
       const out = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' });
-      return out.includes('llama-server');
+      return out.includes(name);
     }
   } catch {
     // process vanished or tool missing

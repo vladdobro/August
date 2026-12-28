@@ -399,13 +399,13 @@ const AiAssistantsTab: React.FC<Props> = ({ preferences, onPreferenceChange, onM
   };
 
   const consentModal = (
-    <div className="groq-setup-backdrop" onClick={(e) => { e.stopPropagation(); cancelModal(); }}>
-      <div className="groq-setup-card" role="dialog" aria-modal="true" aria-labelledby="ai-consent-title" onClick={(e) => e.stopPropagation()}>
-        <div className="groq-setup-header">
-          <span className="groq-setup-icon">✦</span>
+    <div className="consent-modal-backdrop" onClick={(e) => { e.stopPropagation(); cancelModal(); }}>
+      <div className="consent-modal-card" role="dialog" aria-modal="true" aria-labelledby="ai-consent-title" onClick={(e) => e.stopPropagation()}>
+        <div className="consent-modal-header">
+          <span className="consent-modal-icon">✦</span>
           <span id="ai-consent-title">Active session (Claude)</span>
         </div>
-        <ol className="groq-setup-steps groq-setup-steps--lettered">
+        <ol className="consent-modal-steps consent-modal-steps--lettered">
           <li>
             A) When you ask a question during a live recording, the last <strong>{sWindow} minutes</strong> of the transcript, the participant names you entered, the collected action items and your question are sent to Anthropic. Nothing is sent until you ask.
           </li>
@@ -421,11 +421,11 @@ const AiAssistantsTab: React.FC<Props> = ({ preferences, onPreferenceChange, onM
             )}
           </li>
         </ol>
-        <p className="groq-setup-hint">You can turn this off at any time here. Meeting Copilot hints are covered by the mode you choose above, not by this consent.</p>
-        {modalError && <div className="groq-setup-error">{modalError}</div>}
-        <div className="groq-setup-actions">
-          <button type="button" className="groq-setup-btn" disabled={sessionBusy} onClick={cancelModal}>Cancel</button>
-          <button type="button" className="groq-setup-btn groq-setup-btn--primary" autoFocus disabled={sessionBusy} onClick={confirmConsent}>Agree and enable</button>
+        <p className="consent-modal-hint">You can turn this off at any time here. Meeting Copilot hints are covered by the mode you choose above, not by this consent.</p>
+        {modalError && <div className="consent-modal-error">{modalError}</div>}
+        <div className="consent-modal-actions">
+          <button type="button" className="consent-modal-btn" disabled={sessionBusy} onClick={cancelModal}>Cancel</button>
+          <button type="button" className="consent-modal-btn consent-modal-btn--primary" autoFocus disabled={sessionBusy} onClick={confirmConsent}>Agree and enable</button>
         </div>
       </div>
     </div>

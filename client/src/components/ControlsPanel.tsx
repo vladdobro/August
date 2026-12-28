@@ -1,18 +1,17 @@
 import React, { useEffect, useState } from 'react';
 import type { DesktopUpdateState } from '../desktop';
 
-type ControlKey = 'upload' | 'settings' | 'archive' | 'keys' | 'diagnostics' | 'update';
+type ControlKey = 'upload' | 'settings' | 'archive' | 'diagnostics' | 'update';
 
 interface ControlsPanelProps {
   active: 'upload' | 'archive' | 'diagnostics' | null;
   onUpload: () => void;
   onSettings: () => void;
   onArchive: () => void;
-  onKeys: () => void;
   onDiagnostics: () => void;
 }
 
-const ControlsPanel: React.FC<ControlsPanelProps> = ({ active, onUpload, onSettings, onArchive, onKeys, onDiagnostics }) => {
+const ControlsPanel: React.FC<ControlsPanelProps> = ({ active, onUpload, onSettings, onArchive, onDiagnostics }) => {
   // Desktop updater state (AUG-157, moved from the sidebar menu in AUG-160); null hides the item (browser build, unpackaged shell).
   const [updateState, setUpdateState] = useState<DesktopUpdateState | null>(null);
 
@@ -47,7 +46,6 @@ const ControlsPanel: React.FC<ControlsPanelProps> = ({ active, onUpload, onSetti
     { key: 'upload', glyph: '+', label: 'New session', desc: 'Record, drop a file or paste a link', onClick: onUpload },
     { key: 'settings', glyph: '⚙', label: 'Settings', desc: 'Audio, transcription, projects', onClick: onSettings },
     { key: 'archive', glyph: '▤', label: 'Archive', desc: 'Storage and audio cleanup', onClick: onArchive },
-    { key: 'keys', glyph: '⚿', label: 'API Keys', desc: 'Groq and engine tokens', onClick: onKeys },
     { key: 'diagnostics', glyph: '⌁', label: 'Diagnostics', desc: 'Whisper, FFmpeg, GPU status', onClick: onDiagnostics },
     ...(updateItem ? [{ key: 'update' as const, glyph: '↻', ...updateItem }] : []),
   ];

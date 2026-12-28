@@ -2,15 +2,13 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { UserPreferences } from '../services/preferences';
 import { DEFAULT_PREFERENCES, isSystemCaptureUsable, resolveSystemAudioSource } from '../services/preferences';
 import { compactPrefs } from '../services/compact';
-import { switchEngine, CUDA_PROGRESS_URL, fetchLlmModels, fetchLlmStatus, enableLlm, disableLlm, retryLlmDownload, browseLlmFolder, setLlmLocation, fetchGroqTextStatus, enableGroqText, disableGroqText } from '../api';
-import type { CaptureCapabilities, GroqTextStatus, HealthStatus, LlmModelId, LlmModelInfo, LlmStatus, SystemAudioSource } from '../types';
+import { switchEngine, CUDA_PROGRESS_URL, fetchLlmModels, fetchLlmStatus, enableLlm, disableLlm, retryLlmDownload, browseLlmFolder, setLlmLocation } from '../api';
+import type { CaptureCapabilities, HealthStatus, LlmModelId, LlmModelInfo, LlmStatus, SystemAudioSource } from '../types';
 import { formatGb, formatRamGb, qualityLabel, subscribeLlmProgress } from '../services/llm';
 import type { DesktopSettings } from '../desktop';
 import { acceleratorFromKeyboardEvent, formatAccelerator } from '../services/desktop';
 import SettingsDropdown from './SettingsDropdown';
 import PraxisProjectsPage from './PraxisProjectsPage';
-import GroqKeyModal from './GroqKeyModal';
-import GroqTextConsentModal from './GroqTextConsentModal';
 import AiAssistantsTab from './AiAssistantsTab';
 
 interface SettingsModalProps {
@@ -26,8 +24,6 @@ interface SettingsModalProps {
   cudaStatus?: HealthStatus['cudaStatus'];
   onHealthRefresh: () => void;
   isTranscribing: boolean;
-  groqAvailable: boolean;
-  onGroqKeySaved: () => void;
   initialTab?: 'general' | 'audio' | 'transcription' | 'projects' | 'assistants' | 'compact';
 }
 
@@ -44,8 +40,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   cudaStatus,
   onHealthRefresh,
   isTranscribing,
-  groqAvailable,
-  onGroqKeySaved,
   initialTab,
 }) => {
   const [engineSwitching, setEngineSwitching] = useState(false);
@@ -102,20 +96,8 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  // Opt-in online text correction via Groq (AUG-164). Off until the user accepts the consent.
-  const [groqText, setGroqText] = useState<GroqTextStatus | null>(null);
-  const [groqConsentOpen, setGroqConsentOpen] = useState(false);
   const [assistantModalOpen, setAssistantModalOpen] = useState(false);
   const [resetKey, setResetKey] = useState(0);
-  const [groqKeyOpen, setGroqKeyOpen] = useState(false);
-  const [groqTextBusy, setGroqTextBusy] = useState(false);
-  const [groqTextError, setGroqTextError] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    void fetchGroqTextStatus().then((status) => { if (!cancelled) setGroqText(status); }).catch(() => {});
-    return () => { cancelled = true; };
-  }, [groqAvailable]);
 
   // Desktop shell (Electron) settings — the section renders only when window.august exists.
   const desktop = window.august ?? null;
@@ -210,11 +192,11 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !groqConsentOpen && !groqKeyOpen && !assistantModalOpen) onClose();
+      if (e.key === 'Escape' && !assistantModalOpen) onClose();
     };
     window.addEventListener('keydown', handleEsc);
     return () => window.removeEventListener('keydown', handleEsc);
-  }, [onClose, groqConsentOpen, groqKeyOpen, assistantModalOpen]);
+  }, [onClose, assistantModalOpen]);
 
   const language = preferences.language ?? DEFAULT_PREFERENCES.language;
   const micDeviceId = preferences.micDeviceId ?? DEFAULT_PREFERENCES.micDeviceId;
@@ -236,7 +218,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
         ? { text: 'Direct system capture on Windows depends on your audio devices and drivers. Make a short test recording and check that the other side was captured before an important call.', warn: true }
         : null;
   const recordingMode = preferences.recordingMode ?? DEFAULT_PREFERENCES.recordingMode;
-  const liveEngine = preferences.liveEngine ?? DEFAULT_PREFERENCES.liveEngine;
   const audioBoost = preferences.audioBoost ?? DEFAULT_PREFERENCES.audioBoost;
   const retranscriptionLanguage = preferences.retranscriptionLanguage ?? DEFAULT_PREFERENCES.retranscriptionLanguage;
   const sidebarCollapsed = preferences.sidebarCollapsed ?? DEFAULT_PREFERENCES.sidebarCollapsed;
@@ -245,9 +226,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
   const autoDeleteWav = preferences.autoDeleteWav ?? DEFAULT_PREFERENCES.autoDeleteWav;
   const autoDeleteWavThreshold = preferences.autoDeleteWavThreshold ?? DEFAULT_PREFERENCES.autoDeleteWavThreshold;
   const llmCorrections = preferences.llmCorrections ?? DEFAULT_PREFERENCES.llmCorrections;
-  const batchCorrectionEngine = preferences.batchCorrectionEngine ?? DEFAULT_PREFERENCES.batchCorrectionEngine;
-  const groqLiveCorrection = preferences.groqLiveCorrection ?? DEFAULT_PREFERENCES.groqLiveCorrection;
-  const groqLiveActionItems = preferences.groqLiveActionItems ?? DEFAULT_PREFERENCES.groqLiveActionItems;
   const [thresholdDraft, setThresholdDraft] = useState<number>(autoDeleteWavThreshold);
   useEffect(() => { setThresholdDraft(autoDeleteWavThreshold); }, [autoDeleteWavThreshold]);
   const commitThreshold = () => { if (thresholdDraft !== autoDeleteWavThreshold) onPreferenceChange({ autoDeleteWavThreshold: thresholdDraft }); };
@@ -360,17 +338,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                   { value: 'live', label: 'Live' },
                 ]}
                 onChange={(v) => onPreferenceChange({ recordingMode: v as UserPreferences['recordingMode'] })}
-              />
-            </div>
-            <div className="settings-row">
-              <label className="settings-label">Live Engine</label>
-              <SettingsDropdown
-                value={liveEngine}
-                options={[
-                  { value: 'local', label: 'Local' },
-                  { value: 'groq', label: 'Groq' },
-                ]}
-                onChange={(v) => onPreferenceChange({ liveEngine: v as UserPreferences['liveEngine'] })}
               />
             </div>
             <div className="settings-row">
@@ -720,67 +687,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
                 </>
               );
             })()}
-            {groqText && (
-              <>
-                <div className="settings-row">
-                  <span className="settings-label">Online text (Groq)</span>
-                  <label className="settings-toggle">
-                    <input
-                      type="checkbox"
-                      checked={groqText.enabled || groqConsentOpen || groqKeyOpen}
-                      disabled={groqTextBusy}
-                      onChange={(e) => {
-                        setGroqTextError(null);
-                        if (e.target.checked) { setGroqConsentOpen(true); return; }
-                        setGroqTextBusy(true);
-                        void disableGroqText().then(setGroqText).catch((err) => setGroqTextError((err as Error).message || 'Something went wrong.')).finally(() => setGroqTextBusy(false));
-                      }}
-                    />
-                    <span className="settings-toggle-label">{groqText.enabled ? 'On' : 'Off'}</span>
-                  </label>
-                </div>
-                <div className="settings-hint">Sends transcript text to Groq's free tier. Choose what it does:</div>
-                <div className={`settings-child${groqText.enabled ? '' : ' settings-child--off'}`}>
-                  <div className="settings-row">
-                    <span className="settings-label">Fix live lines</span>
-                    <label className="settings-toggle">
-                      <input type="checkbox" checked={groqLiveCorrection} disabled={!groqText.enabled} onChange={(e) => onPreferenceChange({ groqLiveCorrection: e.target.checked })} />
-                      <span className="settings-toggle-label">{groqLiveCorrection ? 'On' : 'Off'}</span>
-                    </label>
-                  </div>
-                  <div className="settings-hint">Lines are fixed in place a few seconds after they appear.</div>
-                  <div className="settings-row">
-                    <span className="settings-label">Collect live action items</span>
-                    <label className="settings-toggle">
-                      <input type="checkbox" checked={groqLiveActionItems} disabled={!groqText.enabled} onChange={(e) => onPreferenceChange({ groqLiveActionItems: e.target.checked })} />
-                      <span className="settings-toggle-label">{groqLiveActionItems ? 'On' : 'Off'}</span>
-                    </label>
-                  </div>
-                  <div className="settings-hint">Tasks and agreements next to the live transcript. When Groq is busy, the local model takes over (if it is on).</div>
-                </div>
-                {groqText.enabled && !groqLiveCorrection && !groqLiveActionItems && (
-                  <div className="settings-hint settings-hint--warn">Live features off. Only fixes after recording use Groq.</div>
-                )}
-                {groqText.enabled && llmStatus?.enabled && llmCorrections && (
-                  <div className="settings-row">
-                    <label className="settings-label">Fixes after recording by</label>
-                    <SettingsDropdown
-                      value={batchCorrectionEngine}
-                      options={[
-                        { value: 'local', label: 'Local model' },
-                        { value: 'groq', label: 'Groq' },
-                      ]}
-                      onChange={(v) => onPreferenceChange({ batchCorrectionEngine: v === 'groq' ? 'groq' : 'local' })}
-                    />
-                  </div>
-                )}
-                {groqText.consentStale && <div className="settings-hint settings-hint--warn">The Groq key changed. Turn this on again to confirm.</div>}
-                {groqText.enabled && groqText.blocked && (
-                  <div className="settings-hint settings-hint--warn">Groq is not reachable from your network, so corrections are skipped. A VPN may help.</div>
-                )}
-                {groqTextError && !groqConsentOpen && <div className="settings-hint settings-hint--warn">{groqTextError}</div>}
-              </>
-            )}
           </div>
           )}
 
@@ -1076,32 +982,6 @@ const SettingsModal: React.FC<SettingsModalProps> = ({
           </button>
           <button className="settings-btn" onClick={onClose}>Close</button>
         </div>
-      </div>
-      <div onClick={(e) => e.stopPropagation()}>
-        {groqConsentOpen && !groqKeyOpen && groqText && (
-          <GroqTextConsentModal
-            groqAvailable={groqText.groqAvailable}
-            busy={groqTextBusy}
-            error={groqTextError}
-            onCancel={() => { setGroqConsentOpen(false); setGroqTextError(null); }}
-            onAddKey={() => setGroqKeyOpen(true)}
-            onAccept={() => {
-              setGroqTextBusy(true);
-              setGroqTextError(null);
-              void enableGroqText()
-                .then((s) => { setGroqText(s); setGroqConsentOpen(false); })
-                .catch((err) => setGroqTextError((err as Error).message || 'Something went wrong.'))
-                .finally(() => setGroqTextBusy(false));
-            }}
-          />
-        )}
-        {groqKeyOpen && (
-          <GroqKeyModal
-            groqAvailable={groqText?.groqAvailable ?? groqAvailable}
-            onClose={() => setGroqKeyOpen(false)}
-            onSaved={() => { onGroqKeySaved(); void fetchGroqTextStatus().then(setGroqText).catch(() => {}); }}
-          />
-        )}
       </div>
     </div>
   );

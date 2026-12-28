@@ -12,7 +12,7 @@ const repoRoot = path.resolve(serverRoot, '..');
 
 // Writable runtime root. AUGUST_DATA_DIR (set by the Electron shell to <userData>/data) relocates every
 // machine-specific file — sessions, uploads, captures, compiled tools, preferences, perf stats and the .env
-// written by POST /api/config/groq-key — off the read-only install directory. Unset = repo layout (server/data).
+// — off the read-only install directory. Unset = repo layout (server/data).
 const dataDirOverride = process.env.AUGUST_DATA_DIR?.trim();
 const dataDir = dataDirOverride ? path.resolve(dataDirOverride) : path.resolve(serverRoot, 'data');
 
@@ -36,6 +36,11 @@ export function whisperPlatformDir(): WhisperPlatformDir | null {
 
 export function whisperBinName(): string {
   return process.platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli';
+}
+
+/// whisper.cpp's HTTP server, shipped next to whisper-cli; keeps the model loaded between Live chunks (AUG-219).
+export function whisperServerBinName(): string {
+  return process.platform === 'win32' ? 'whisper-server.exe' : 'whisper-server';
 }
 
 export function ffmpegBinName(tool: 'ffmpeg' | 'ffprobe'): string {
@@ -362,6 +367,10 @@ export const WHISPER_DECODING = {
   bestOf: 1,
 } as const;
 
+/// How long the Live whisper model stays loaded after the last Live session ends (AUG-219). Short on purpose: the post-meeting
+/// whisper-cli job starts right after Live and loads its own copy of the model, and llama-server may hold GPU memory too.
+export const LIVE_WHISPER_IDLE_MS = 15_000;
+
 function defaultWhisperModelPath(): string {
   return path.resolve(repoRoot, 'whisper', 'models', WHISPER_MODEL.fileName);
 }
@@ -412,7 +421,6 @@ export interface AppConfig {
   // Where the CUDA binary should live (set by Electron main, or derived from WHISPER_BIN_ROOT in dev).
   // whisperBinPath may temporarily point to the CPU variant while CUDA downloads.
   whisperCudaBinPath: string | null;
-  groqApiKey: string | null;
   // Opt-in local language model (AUG-162): LLM_ROOT env (pinned) → <dataDir>/llm-location.json → <dataDir>/llm (bin/<variant>/ + models/).
   // Mutable at runtime: services/llmLocation.ts reassigns it after the files were moved to a folder chosen in Settings.
   llmRoot: string;
@@ -482,7 +490,6 @@ export const config: AppConfig = {
     : (readPersistedGpuEngine() === 'cuda'
       ? path.join(WHISPER_BIN_ROOT, WHISPER_CUDA_BUILD.extractedDir, whisperBinName())
       : null),
-  groqApiKey: process.env.GROQ_API_KEY?.trim() || null,
   llmRoot: llmRootInfo.root,
   llmRootPinned: llmRootInfo.pinned,
   llamaServerPathOverride: process.env.LLAMA_SERVER_PATH?.trim() ? path.resolve(process.env.LLAMA_SERVER_PATH.trim()) : null,

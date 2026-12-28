@@ -7,10 +7,9 @@ export interface FeedLine {
   speaker: FeedSpeaker;
   text: string;
   at: number;
-  corrected?: true;
 }
 
-export type FeedListener = (line: FeedLine, kind: 'push' | 'correct') => void;
+export type FeedListener = (line: FeedLine) => void;
 
 export const FEED_MAX_AGE_MS = 20 * 60_000;
 export const FEED_MAX_WORDS = 6_000;
@@ -34,16 +33,7 @@ export class LiveFeed {
     this.lines.push(entry);
     this.totalWords += words(entry.text);
     this.evict();
-    for (const l of this.listeners) l(entry, 'push');
-  }
-
-  correct(id: string, text: string): void {
-    const entry = this.lines.find((l) => l.id === id);
-    if (!entry) return;
-    this.totalWords += words(text) - words(entry.text);
-    entry.text = text;
-    entry.corrected = true;
-    for (const l of this.listeners) l(entry, 'correct');
+    for (const l of this.listeners) l(entry);
   }
 
   subscribe(fn: FeedListener): () => void {

@@ -1,5 +1,5 @@
 // One-time (idempotent) setup script that downloads or builds the
-// whisper-cli binary for the current platform into whisper/bin/<platform>/,
+// whisper-cli binary (and whisper-server, AUG-219) for the current platform into whisper/bin/<platform>/,
 // and downloads a pinned, SHA256-verified static ffmpeg + ffprobe build into
 // the same folder (AUG-115) so the app never depends on a PATH install.
 // It also downloads a pinned, SHA256-verified yt-dlp (AUG-149) into the same folder for YouTube/video-site links.
@@ -32,6 +32,7 @@ import {
   WHISPER_BUILD_DIR,
   whisperPlatformDir,
   whisperBinName,
+  whisperServerBinName,
   ffmpegBinName,
   ytDlpBinName,
   type WhisperPlatformDir,
@@ -48,6 +49,9 @@ const PORTABLE_CMAKE = {
   // Path of the cmake binary inside the extracted tarball.
   binRelPath: path.join('cmake-4.4.3-macos-universal', 'CMake.app', 'Contents', 'bin', 'cmake'),
 } as const;
+
+/// SHA256 of whisper-bin-x64.zip for WHISPER_CPP_VERSION (the GitHub release asset digest); bump both together.
+const WHISPER_WIN_ZIP_SHA256 = '74f973345cb52ef5ba3ec9e7e7af8e48cc8c71722d1528603b80588a11f82e3e';
 
 // Pinned static ffmpeg builds (AUG-115). Windows: BtbN's LGPL static build from a month-end autobuild tag (BtbN
 // deletes daily autobuilds after ~2 weeks and keeps only the last build of each month, so never pin a mid-month tag)
@@ -173,6 +177,39 @@ async function extractZip(zipPath: string, destDir: string): Promise<void> {
   );
 }
 
+let windowsReleaseDir: string | null = null;
+
+/// Downloads, verifies and extracts whisper-bin-x64.zip once per setup run; returns its Release folder.
+async function fetchWindowsRelease(): Promise<string> {
+  if (windowsReleaseDir) return windowsReleaseDir;
+
+  await fs.mkdir(WHISPER_BUILD_DIR, { recursive: true });
+  const zipPath = path.join(WHISPER_BUILD_DIR, 'whisper-bin-x64.zip');
+  const url = `https://github.com/ggml-org/whisper.cpp/releases/download/v${WHISPER_CPP_VERSION}/whisper-bin-x64.zip`;
+
+  console.log(`Downloading whisper.cpp (v${WHISPER_CPP_VERSION}) for Windows x64...`);
+  const lastStep = { value: -1 };
+  const { sha256 } = await downloadToFile(url, zipPath, { onProgress: logProgressPercent('Download', lastStep) });
+  if (sha256.toLowerCase() !== WHISPER_WIN_ZIP_SHA256) {
+    await fs.unlink(zipPath).catch(() => {});
+    throw new Error(`whisper.cpp checksum mismatch (expected ${WHISPER_WIN_ZIP_SHA256}, got ${sha256})`);
+  }
+
+  const extractDir = path.join(WHISPER_BUILD_DIR, 'extracted');
+  await extractZip(zipPath, extractDir);
+  windowsReleaseDir = path.join(extractDir, 'Release');
+  return windowsReleaseDir;
+}
+
+async function setupWindowsServer(targetServer: string): Promise<void> {
+  const source = path.join(await fetchWindowsRelease(), 'whisper-server.exe');
+  if (!(await fileExists(source))) {
+    throw new Error('whisper-server.exe missing inside whisper-bin-x64.zip');
+  }
+  await fs.mkdir(path.dirname(targetServer), { recursive: true });
+  await fs.copyFile(source, targetServer);
+}
+
 async function setupWindows(targetDir: string, targetBin: string): Promise<void> {
   // Legacy migration: earlier versions of this repo kept the binaries
   // directly under whisper/bin/ instead of whisper/bin/win-x64/.
@@ -190,19 +227,8 @@ async function setupWindows(targetDir: string, targetBin: string): Promise<void>
     return;
   }
 
-  await fs.mkdir(WHISPER_BUILD_DIR, { recursive: true });
-  const zipPath = path.join(WHISPER_BUILD_DIR, 'whisper-bin-x64.zip');
-  const url = `https://github.com/ggml-org/whisper.cpp/releases/download/v${WHISPER_CPP_VERSION}/whisper-bin-x64.zip`;
-
-  console.log(`Downloading whisper-cli (v${WHISPER_CPP_VERSION}) for Windows x64...`);
-  const lastStep = { value: -1 };
-  await downloadToFile(url, zipPath, { onProgress: logProgressPercent('Download', lastStep) });
-
-  const extractDir = path.join(WHISPER_BUILD_DIR, 'extracted');
-  await extractZip(zipPath, extractDir);
-
+  const releaseDir = await fetchWindowsRelease();
   await fs.mkdir(targetDir, { recursive: true });
-  const releaseDir = path.join(extractDir, 'Release');
   const releaseEntries = await fs.readdir(releaseDir);
   await fs.copyFile(path.join(releaseDir, 'whisper-cli.exe'), targetBin);
   for (const entry of releaseEntries) {
@@ -309,7 +335,7 @@ async function setupMacOS(targetDir: string, targetBin: string): Promise<void> {
   const isArm64 = process.arch === 'arm64';
   const osxArch = isArm64 ? 'arm64' : 'x86_64';
 
-  console.log('Building whisper-cli from source — this takes a few minutes...');
+  console.log('Building whisper-cli and whisper-server from source — this takes a few minutes...');
 
   const cmakeArgs = [
     '-S', srcDir,
@@ -317,7 +343,7 @@ async function setupMacOS(targetDir: string, targetBin: string): Promise<void> {
     '-DCMAKE_BUILD_TYPE=Release',
     '-DBUILD_SHARED_LIBS=OFF',
     '-DWHISPER_BUILD_TESTS=OFF',
-    '-DWHISPER_BUILD_SERVER=OFF',
+    '-DWHISPER_BUILD_SERVER=ON',
     '-DWHISPER_SDL2=OFF',
     `-DCMAKE_OSX_ARCHITECTURES=${osxArch}`,
     `-DGGML_METAL=${isArm64 ? 'ON' : 'OFF'}`,
@@ -329,13 +355,16 @@ async function setupMacOS(targetDir: string, targetBin: string): Promise<void> {
   run(cmakeBin, cmakeArgs, 'cmake configure failed');
   run(
     cmakeBin,
-    ['--build', buildDir, '--config', 'Release', '--target', 'whisper-cli', '-j', String(os.cpus().length)],
+    ['--build', buildDir, '--config', 'Release', '--target', 'whisper-cli', 'whisper-server', '-j', String(os.cpus().length)],
     'cmake build failed',
   );
 
   await fs.mkdir(targetDir, { recursive: true });
   await fs.copyFile(path.join(buildDir, 'bin', 'whisper-cli'), targetBin);
   await fs.chmod(targetBin, 0o755);
+  const targetServer = path.join(targetDir, whisperServerBinName());
+  await fs.copyFile(path.join(buildDir, 'bin', 'whisper-server'), targetServer);
+  await fs.chmod(targetServer, 0o755);
 }
 
 /// Downloads the pinned static ffmpeg + ffprobe for this platform into targetDir (next to whisper-cli).
@@ -583,6 +612,16 @@ async function main(): Promise<void> {
     } else if (process.platform === 'darwin') {
       await setupMacOS(targetDir, targetBin);
     }
+    usedBuildDir = true;
+  }
+
+  // AUG-219: installs made before whisper-server shipped have only whisper-cli. On macOS that means one more build.
+  const targetServer = path.join(targetDir, whisperServerBinName());
+  if (await fileExists(targetServer)) {
+    console.log(`✔ whisper-server already present at ${targetServer} — skipping.`);
+  } else {
+    if (process.platform === 'win32') await setupWindowsServer(targetServer);
+    else if (process.platform === 'darwin') await setupMacOS(targetDir, targetBin);
     usedBuildDir = true;
   }
 

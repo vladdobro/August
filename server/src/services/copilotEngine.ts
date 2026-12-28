@@ -476,8 +476,7 @@ function ensureFeed(hub: Hub): void {
   const feed = getLiveFeed(hub.liveKey);
   if (!feed) return;
   hub.feed = feed;
-  hub.unsubscribeFeed = feed.subscribe((line, kind) => {
-    if (kind !== 'push') return;
+  hub.unsubscribeFeed = feed.subscribe((line) => {
     for (const eng of hub.engines.values()) onLine(hub, eng, line);
   });
 }

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { ActionItem, Participants } from '../types';
+import type { ActionItemsOffReason, ActionItem, Participants } from '../types';
 import { formatClock, scrollBehavior } from '../services/actionItemSource';
 
 /// AUG-214: how an item reaches its source line.
@@ -24,10 +24,10 @@ interface ActionItemsPanelProps {
   items: ActionItem[];
   participants: Participants;
   variant: 'live' | 'session' | 'compact';
-  /// Live only: false -> Online text (Groq) or Collect live action items is off, show the hint instead of an empty list; null -> not known yet.
+  /// Live only: false -> the local language model is off or missing, or Live Text is off, show the hint instead of an empty list; null -> not known yet.
   enabled?: boolean | null;
-  /// AUG-190: why live items are off; 'items' = Groq on but Collect live action items off.
-  offReason?: 'groq' | 'items' | 'manual' | null; // AUG-200: 'manual' = meeting-only socket (Live Text off)
+  /// AUG-220: why live items are off; 'manual' = meeting-only socket (Live Text off, AUG-200).
+  offReason?: ActionItemsOffReason | null;
   /// Live only: renders the editable Participants fields.
   onParticipantsChange?: (p: Participants) => void;
   /// AUG-165: when set, the panel offers `+ Add an item` (hand-written item).
@@ -362,12 +362,11 @@ const ActionItemsPanel: React.FC<ActionItemsPanelProps> = ({ items, participants
     return () => cancelAnimationFrame(frame);
   }, [revealId, revealN]);
   const addForm =onAdd && adding ? <AddItemForm onAdd={onAdd} onCancel={() => setAdding(false)} /> : null;
-  const itemsOff = offReason === 'items';
   const disabledHint = offReason === 'manual'
     ? `Live text is off, so action items are not collected automatically.${onAdd ? ' Add them by hand or with → Action item in ASSISTANT.' : ''}`
-    : itemsOff
-      ? `Turn on Collect live action items in Settings → Transcription to collect action items during live recording.${onAdd ? ' You can still add items by hand.' : ''}`
-      : `Turn on Online text (Groq) in Settings → Transcription to collect action items during live recording.${onAdd ? ' You can still add items by hand.' : ''}`;
+    : offReason === 'model-missing'
+      ? `The local language model is not downloaded yet, so action items are not collected automatically.${onAdd ? ' You can still add items by hand.' : ''}`
+      : `The local language model is off, so action items are not collected automatically. Turn it on in Settings → Transcription.${onAdd ? ' You can still add items by hand.' : ''}`;
   const emptyText = compact ? 'No items yet' : variant === 'live' ? 'Agreements and tasks will appear here' : 'No action items';
 
   return (
@@ -421,9 +420,9 @@ const ActionItemsPanel: React.FC<ActionItemsPanelProps> = ({ items, participants
       ) : null)}
       {enabled === false && (compact ? (
         <div className="action-items-hint action-items-hint--plain">
-          <span>{offReason === 'manual' ? 'Action items: add by hand (live text is off)' : 'Action items: add by hand'}</span>
+          <span>{offReason === 'manual' ? 'Action items: add by hand (live text is off)' : offReason === 'model-missing' ? 'Action items: add by hand (local model not downloaded)' : 'Action items: add by hand (local model is off)'}</span>
           {offReason !== 'manual' && onEnableAuto && (
-            <button type="button" className="action-items-hint-link" onClick={onEnableAuto}>Turn on automatic items</button>
+            <button type="button" className="action-items-hint-link" onClick={onEnableAuto}>{offReason === 'model-missing' ? 'Open settings' : 'Turn on automatic items'}</button>
           )}
         </div>
       ) : <div className="action-items-hint">{disabledHint}</div>)}

@@ -3,11 +3,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { GroqTextSkipError } from './groqText.js';
 import {
-  ACTION_CLOUD_MAX_TOKENS,
   ACTION_LOCAL_MAX_CHARS,
-  EXTRACT_SYSTEM_PROMPT,
   LOCAL_EXTRACT_SYSTEM_PROMPT,
   addAssistantItemToList,
   applyDedupOps,
@@ -17,8 +14,6 @@ import {
   LiveActionItemsExtractor,
   LiveActionItemsStore,
   liveLocalSlot,
-  localFallbackIntervalMs,
-  localFallbackTrigger,
   takeLocalChunk,
 } from './liveActionItems.js';
 import { LlmClientError } from './llmClient.js';
@@ -29,8 +24,8 @@ const T0 = 100_000;
 const OK_CONTENT = '{"new":[{"text":"Send report","owner":"Me","source":"Me"}]}';
 const WORDS = Array.from({ length: 30 }, (_, i) => `word${i}`).join(' ');
 
-function setup(opts: { localReady?: boolean; liveEngine?: 'local' | 'groq'; cloud?: () => Promise<unknown>; file?: Record<string, unknown> } = {}) {
-  const env = { t: T0, blocked: false };
+function setup(opts: { localState?: 'ready' | 'off' | 'missing'; reply?: object; file?: Record<string, unknown> } = {}) {
+  const env = { t: T0 };
   const store = {
     liveKey: 'k',
     version: 0,
@@ -41,20 +36,17 @@ function setup(opts: { localReady?: boolean; liveEngine?: 'local' | 'groq'; clou
     }),
     applyOps: () => ({ applied: 0, rejected: 0 }),
   };
-  const cloudChat = vi.fn((opts.cloud ?? (async () => { throw new Error('boom'); })) as (req: any) => Promise<any>);
-  const localChat = vi.fn(async (_req: any): Promise<{ content: string }> => ({ content: OK_CONTENT }));
+  const localChat = vi.fn(async (_req: any): Promise<{ content: string }> => ({ content: opts.reply ? JSON.stringify(opts.reply) : OK_CONTENT }));
   const withLocal = vi.fn(async (fn: any) => fn({ chat: localChat }));
   const deps = {
-    cloudChat,
     withLocal,
-    localReady: async () => opts.localReady ?? true,
+    localState: async () => opts.localState ?? 'ready',
     now: () => env.t,
-    groqBlocked: () => env.blocked,
   };
-  const extractor = new LiveActionItemsExtractor(store as never, deps as never, opts.liveEngine ? { liveEngine: () => opts.liveEngine! } : undefined);
+  const extractor = new LiveActionItemsExtractor(store as never, deps as never);
   const speak = () => extractor.addTranscript('1', 'Me', `I will send it by friday ${WORDS}`);
   speak();
-  return { env, store, cloudChat, localChat, withLocal, extractor, speak };
+  return { env, store, localChat, withLocal, extractor, speak };
 }
 
 let logSpy: { mock: { calls: unknown[][] }; mockRestore(): void } | null = null;
@@ -68,29 +60,6 @@ afterEach(() => {
   liveLocalSlot.release();
   logSpy?.mockRestore();
   logSpy = null;
-});
-
-describe('localFallbackTrigger', () => {
-  it('maps Groq refusals to a trigger', () => {
-    const base = { groqBlocked: false, gateOpenMs: 0 };
-    expect(localFallbackTrigger({ ...base, skipReason: 'no-key' })).toBeNull();
-    expect(localFallbackTrigger({ ...base, skipReason: 'rate-limited' })).toBe('rate-limited');
-    expect(localFallbackTrigger({ ...base, skipReason: 'error' })).toBe('error');
-    expect(localFallbackTrigger({ ...base, skipReason: 'error', groqBlocked: true })).toBe('blocked');
-    expect(localFallbackTrigger({ ...base, skipReason: 'rate-budget', gateOpenMs: 30_000 })).toBeNull();
-    expect(localFallbackTrigger({ ...base, skipReason: 'rate-budget', gateOpenMs: 30_001 })).toBe('rate-budget');
-  });
-});
-
-describe('localFallbackIntervalMs', () => {
-  it('doubles per timeout and caps', () => {
-    expect(localFallbackIntervalMs('groq', 1)).toBe(60_000);
-    expect(localFallbackIntervalMs('groq', 2)).toBe(120_000);
-    expect(localFallbackIntervalMs('groq', 4)).toBe(240_000);
-    expect(localFallbackIntervalMs('groq', 8)).toBe(240_000);
-    expect(localFallbackIntervalMs('local', 1)).toBe(120_000);
-    expect(localFallbackIntervalMs('local', 2)).toBe(240_000);
-  });
 });
 
 describe('takeLocalChunk', () => {
@@ -110,58 +79,25 @@ describe('takeLocalChunk', () => {
   });
 });
 
-describe('local fallback (AUG-168)', () => {
-  it('extracts locally after a Groq error', async () => {
+describe('local extraction', () => {
+  it('extracts locally', async () => {
     const logs = captureLog();
     const env = setup();
-    let pendingInside: boolean | null = null;
-    env.localChat.mockImplementation(async () => {
-      pendingInside = env.extractor.cloudCallPending;
-      return { content: OK_CONTENT };
-    });
     await env.extractor.tick();
     expect(env.withLocal).toHaveBeenCalledTimes(1);
     const req = env.localChat.mock.calls[0][0];
     expect(req.maxTokens).toBe(400);
     expect(req.timeoutMs).toBe(45_000);
     expect(env.store.addItems).toHaveBeenCalled();
-    expect(logs().some((l) => l.includes('[actionItems] local fallback #1 (error): +1 new'))).toBe(true);
-    expect(pendingInside).toBe(false);
+    expect(logs().some((l) => l.includes('[actionItems] extraction #1 (trigger): +1 new'))).toBe(true);
   });
 
-  it('keeps the old behaviour without a ready local model', async () => {
+  it('does nothing without a ready local model', async () => {
     const logs = captureLog();
-    const env = setup({ localReady: false });
+    const env = setup({ localState: 'off' });
     await env.extractor.tick();
     expect(env.withLocal).not.toHaveBeenCalled();
-    expect(logs().some((l) => l.includes('local fallback'))).toBe(false);
-  });
-
-  it('does not fall back on no-key', async () => {
-    captureLog();
-    const env = setup({ cloud: async () => { throw new GroqTextSkipError('no-key'); } });
-    await env.extractor.tick();
-    expect(env.withLocal).not.toHaveBeenCalled();
-  });
-
-  it('falls back on rate-budget only after the gate was open > 30 s', async () => {
-    const logs = captureLog();
-    const env = setup({ cloud: async () => { throw new GroqTextSkipError('rate-budget'); } });
-    await env.extractor.tick();
-    expect(env.withLocal).not.toHaveBeenCalled();
-    expect(env.extractor.cloudCallPending).toBe(true);
-    env.env.t += 31_000;
-    await env.extractor.tick();
-    expect(env.withLocal).toHaveBeenCalledTimes(1);
-    expect(logs().some((l) => l.includes('(rate-budget)'))).toBe(true);
-  });
-
-  it('reports blocked when Groq is blocked', async () => {
-    const logs = captureLog();
-    const env = setup({ cloud: async () => { throw new GroqTextSkipError('error'); } });
-    env.env.blocked = true;
-    await env.extractor.tick();
-    expect(logs().some((l) => l.includes('(blocked)'))).toBe(true);
+    expect(logs().some((l) => l.includes('extraction'))).toBe(false);
   });
 
   it('skips when the shared slot is busy', async () => {
@@ -170,7 +106,7 @@ describe('local fallback (AUG-168)', () => {
     expect(liveLocalSlot.tryAcquire()).toBe(true);
     await env.extractor.tick();
     expect(env.withLocal).not.toHaveBeenCalled();
-    expect(logs().some((l) => l.includes('local fallback skipped: busy'))).toBe(true);
+    expect(logs().some((l) => l.includes('extraction skipped: busy'))).toBe(true);
   });
 
   it('blocks local dedup while a local extraction runs', async () => {
@@ -189,48 +125,19 @@ describe('local fallback (AUG-168)', () => {
     expect(liveLocalSlot.busy).toBe(false);
   });
 
-  it('enforces the interval between local calls (groq whisper: 60 s)', async () => {
-    const logs = captureLog();
-    const env = setup({ liveEngine: 'groq' });
-    await env.extractor.tick();
-    expect(env.withLocal).toHaveBeenCalledTimes(1);
-    env.speak();
-    env.env.t = T0 + 50_000;
-    await env.extractor.tick();
-    expect(env.withLocal).toHaveBeenCalledTimes(1);
-    expect(logs().some((l) => l.includes('local fallback skipped: interval'))).toBe(true);
-    env.env.t = T0 + 100_000;
-    await env.extractor.tick();
-    expect(env.withLocal).toHaveBeenCalledTimes(2);
-  });
-
-  it('uses 120 s on local whisper', async () => {
-    const logs = captureLog();
-    const env = setup({ liveEngine: 'local' });
-    await env.extractor.tick();
-    env.speak();
-    env.env.t = T0 + 100_000;
-    await env.extractor.tick();
-    expect(env.withLocal).toHaveBeenCalledTimes(1);
-    expect(logs().some((l) => l.includes('local fallback skipped: interval'))).toBe(true);
-    env.env.t = T0 + 150_000;
-    await env.extractor.tick();
-    expect(env.withLocal).toHaveBeenCalledTimes(2);
-  });
-
   it('backs off on timeouts and resets on success', async () => {
     const logs = captureLog();
-    const env = setup({ liveEngine: 'groq' });
+    const env = setup();
     const timeout = () => new LlmClientError('LLM request timed out or was cancelled', null);
     env.localChat.mockRejectedValueOnce(timeout());
     await env.extractor.tick();
-    expect(logs().some((l) => l.includes('timeout, next local call in >= 120 s'))).toBe(true);
+    expect(logs().some((l) => l.includes('timeout, next call in >= 120 s'))).toBe(true);
 
     env.env.t += 120_000;
     env.localChat.mockRejectedValueOnce(timeout());
     await env.extractor.tick();
     expect(env.withLocal).toHaveBeenCalledTimes(2);
-    expect(logs().some((l) => l.includes('timeout, next local call in >= 240 s'))).toBe(true);
+    expect(logs().some((l) => l.includes('timeout, next call in >= 240 s'))).toBe(true);
 
     env.env.t += 240_000;
     await env.extractor.tick();
@@ -240,7 +147,6 @@ describe('local fallback (AUG-168)', () => {
     env.env.t += 60_000;
     await env.extractor.tick();
     expect(env.withLocal).toHaveBeenCalledTimes(4);
-    expect(logs().some((l) => l.includes('local fallback skipped: interval'))).toBe(false);
   });
 });
 
@@ -353,7 +259,6 @@ describe('meeting-only store (AUG-200)', () => {
 // AUG-213: source anchor and context
 
 const REC = 40_000; // recordingStartedAt used below; setup()'s first line starts at T0 = 100_000 -> atMs 60_000
-const cloudJson = (obj: unknown) => async () => ({ content: JSON.stringify(obj) });
 const payloadOf = (req: any) => JSON.parse(req.messages[1].content);
 const ISO = '2026-01-01T00:00:00.000Z';
 const mkItem = (over: Partial<ActionItem> = {}): ActionItem => ({ id: 'a', text: 'Send the report', owner: 'Me', source: 'Me', createdAt: ISO, ...over });
@@ -405,43 +310,38 @@ describe('sanitizeActionItemsFile (AUG-213)', () => {
   });
 });
 
-describe('extractor anchors and context (AUG-213)', () => {
+describe('extractor anchors (AUG-213)', () => {
   const lineText = 'I will send the Q3 report by friday';
 
   it('chunkStartMs subtracts the chunk duration and the anchor atMs follows', async () => {
     captureLog();
     const T = 1_000_000;
     expect(chunkStartMs(T + 64_000, 64_000)).toBe(T + 60_000);
-    const env = setup({ cloud: cloudJson({ new: [{ text: 'Send report', owner: 'Me', source: 'Me', lines: [2] }] }), file: { recordingStartedAt: T } });
+    const env = setup({ reply: { new: [{ text: 'Send report', owner: 'Me', source: 'Me', lines: [2] }] }, file: { recordingStartedAt: T } });
     env.extractor.addTranscript('L2', 'Me', lineText, chunkStartMs(T + 64_000, 64_000));
     await env.extractor.tick();
     expect(env.store.file.items[0].anchor.atMs).toBe(60_000);
   });
 
-  it('cloud payload numbers the lines, keeps items minimal and uses 900 tokens', async () => {
+  it('payload numbers the lines and keeps items minimal', async () => {
     captureLog();
-    const env = setup({ cloud: cloudJson({ new: [] }) });
+    const env = setup({ reply: { new: [] } });
     env.store.file.items.push({ id: 'a', text: 'T', owner: 'Me', source: 'Me', createdAt: ISO, anchor: { kind: 'said' }, context: 'c' });
     await env.extractor.tick();
     env.speak();
     env.env.t += 60_000;
     await env.extractor.tick();
-    expect(env.cloudChat).toHaveBeenCalledTimes(2);
-    const first = payloadOf(env.cloudChat.mock.calls[0][0]);
+    expect(env.localChat).toHaveBeenCalledTimes(2);
+    const first = payloadOf(env.localChat.mock.calls[0][0]);
     expect(first.context).toEqual([]);
     expect(first.transcript.map((e: any) => e.n)).toEqual([1]);
-    const second = env.cloudChat.mock.calls[1][0];
-    const p = payloadOf(second);
+    const p = payloadOf(env.localChat.mock.calls[1][0]);
     expect(p.context.map((e: any) => e.n)).toEqual([1]);
     expect(p.transcript.map((e: any) => e.n)).toEqual([2]);
     expect(Object.keys(p.items[0]).sort()).toEqual(['id', 'owner', 'text']);
-    expect(second.maxTokens).toBe(ACTION_CLOUD_MAX_TOKENS);
-    expect(ACTION_CLOUD_MAX_TOKENS).toBe(900);
   });
 
-  it('prompts: cloud asks for lines and one sentence, local only for lines', () => {
-    expect(EXTRACT_SYSTEM_PROMPT).toContain('"lines"');
-    expect(EXTRACT_SYSTEM_PROMPT).toContain('one sentence');
+  it('the prompt asks for lines and not for a sentence', () => {
     expect(LOCAL_EXTRACT_SYSTEM_PROMPT).toContain('"lines"');
     expect(LOCAL_EXTRACT_SYSTEM_PROMPT).not.toContain('one sentence');
   });
@@ -456,7 +356,7 @@ describe('extractor anchors and context (AUG-213)', () => {
 
   it('valid lines give a server-built quote, speaker, atMs and lineIds even if the model sends its own quote', async () => {
     captureLog();
-    const env = setup({ cloud: cloudJson({ new: [{ text: 'Send report', owner: 'Me', source: 'Them', lines: [2], quote: 'MODEL QUOTE' }] }), file: { recordingStartedAt: REC } });
+    const env = setup({ reply: { new: [{ text: 'Send report', owner: 'Me', source: 'Them', lines: [2], quote: 'MODEL QUOTE' }] }, file: { recordingStartedAt: REC } });
     env.extractor.addTranscript('L2', 'Them', `  ${lineText}  `, REC + 75_000);
     await env.extractor.tick();
     expect(env.store.file.items[0].anchor).toEqual({ kind: 'said', atMs: 75_000, speaker: 'Them', quote: lineText, lineIds: ['L2'] });
@@ -466,55 +366,20 @@ describe('extractor anchors and context (AUG-213)', () => {
   it('invalid or missing lines fall back to the first sent line, without a quote', async () => {
     captureLog();
     for (const lines of [[99], undefined]) {
-      const env = setup({ cloud: cloudJson({ new: [{ text: 'Send report', owner: 'Me', source: 'Me', ...(lines ? { lines } : {}) }] }), file: { recordingStartedAt: REC } });
+      const env = setup({ reply: { new: [{ text: 'Send report', owner: 'Me', source: 'Me', ...(lines ? { lines } : {}) }] }, file: { recordingStartedAt: REC } });
       await env.extractor.tick();
       expect(env.store.file.items[0].anchor).toEqual({ kind: 'said', atMs: 60_000 });
     }
   });
 
-  it('Groq items get a context, local ones a quote and no context', async () => {
+  it('local items get a quote and no context', async () => {
     captureLog();
     const out = { new: [{ text: 'Send report', owner: 'Me', source: 'Me', lines: [1], context: 'Report for the Q3 review' }] };
-    const cloud = setup({ cloud: cloudJson(out), file: { recordingStartedAt: REC } });
-    await cloud.extractor.tick();
-    expect(cloud.store.file.items[0].context).toBe('Report for the Q3 review');
-
-    const local = setup({ file: { recordingStartedAt: REC } });
-    local.localChat.mockImplementation(async () => ({ content: JSON.stringify(out) }));
-    await local.extractor.tick();
-    const item = local.store.file.items[0];
+    const env = setup({ reply: out, file: { recordingStartedAt: REC } });
+    await env.extractor.tick();
+    const item = env.store.file.items[0];
     expect(item.context).toBeUndefined();
     expect(item.anchor.quote).toContain('I will send it by friday');
-  });
-
-  it('one tick is one cloud call', async () => {
-    captureLog();
-    const env = setup({ cloud: cloudJson({ new: [] }) });
-    await env.extractor.tick();
-    expect(env.cloudChat).toHaveBeenCalledTimes(1);
-  });
-
-  it('noteCorrection updates the quote of an anchored item in a real store', async () => {
-    captureLog();
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aug213-'));
-    const store = new LiveActionItemsStore('k', { version: 1, participants: { me: '', them: '' }, items: [], updatedAt: ISO }, path.join(tmpDir, 'k.json'));
-    try {
-      const deps = {
-        cloudChat: async () => ({ content: JSON.stringify({ new: [{ text: 'Send report', owner: 'Me', source: 'Me', lines: [1] }] }) }),
-        withLocal: async () => { throw new Error('no'); },
-        localReady: async () => false,
-        now: () => T0,
-      };
-      const extractor = new LiveActionItemsExtractor(store, deps as never);
-      extractor.addTranscript('L1', 'Me', `I will send the reprot by friday ${WORDS}`);
-      await extractor.tick();
-      expect(store.file.items[0].anchor?.lineIds).toEqual(['L1']);
-      extractor.noteCorrection('L1', 'fixed text');
-      expect(store.file.items[0].anchor?.quote).toBe('fixed text');
-    } finally {
-      await store.flush();
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
   });
 });
 

@@ -7,7 +7,6 @@ import ArchivePage from './components/ArchivePage';
 import { checkHealth, deleteSession, fetchCaptureCapabilities, fetchSessions, fetchTranscript, redownloadSessionAudio, renameSession, retranscribeSession, cancelTranscription } from './api';
 import type { CaptureCapabilities, HealthStatus, SessionMetadata } from './types';
 import SetupGuide from './components/SetupGuide';
-import GroqKeyModal from './components/GroqKeyModal';
 import SettingsModal from './components/SettingsModal';
 import { getPreferences, patchPreferences, resetPreferences } from './services/preferences';
 import type { UserPreferences } from './services/preferences';
@@ -41,7 +40,6 @@ const App: React.FC = () => {
     timeoutId: ReturnType<typeof setTimeout>;
   } | null>(null);
   const [isRecording, setIsRecording] = useState(false);
-  const [showGroqKeyModal, setShowGroqKeyModal] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>({});
   const [showSettings, setShowSettings] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'transcription' | 'assistants' | undefined>(undefined);
@@ -348,10 +346,6 @@ const App: React.FC = () => {
     setShowArchive(true); setShowDiagnostics(false); setSetupDismissed(true);
     setOpenOverlay(null);
   };
-  const openKeys = () => {
-    setShowGroqKeyModal(true);
-    setOpenOverlay(null);
-  };
   const openSettings = () => {
     setShowSettings(true);
     setOpenOverlay(null);
@@ -403,8 +397,6 @@ const App: React.FC = () => {
               <FileUpload
                 onUploaded={handleUploaded}
                 onRecordingChange={setIsRecording}
-                groqAvailable={healthStatus?.groqAvailable ?? false}
-                onGroqKeySaved={refreshHealth}
                 preferences={preferences}
                 onPreferenceChange={handlePreferenceChange}
                 audioDevicesFromApp={audioDevices}
@@ -446,20 +438,12 @@ const App: React.FC = () => {
               onUpload={openNewSession}
               onSettings={openSettings}
               onArchive={openArchive}
-              onKeys={openKeys}
               onDiagnostics={openDiagnostics}
             />
           }
         />
       </div>
       <ModelDownloadModal />
-      {showGroqKeyModal && (
-        <GroqKeyModal
-          groqAvailable={healthStatus?.groqAvailable ?? false}
-          onClose={() => setShowGroqKeyModal(false)}
-          onSaved={refreshHealth}
-        />
-      )}
       {showSettings && (
         <SettingsModal
           preferences={preferences}
@@ -475,15 +459,13 @@ const App: React.FC = () => {
           cudaStatus={healthStatus?.cudaStatus}
           onHealthRefresh={() => checkHealth().then(setHealthStatus).catch(() => {})}
           isTranscribing={sessions.some(s => s.status === 'transcribing' || s.status === 'preparing')}
-          groqAvailable={healthStatus?.groqAvailable ?? false}
-          onGroqKeySaved={refreshHealth}
         />
       )}
       {shouldEnableAgentation && <Agentation endpoint={agentationEndpoint} />}
       <CompactLayer
         preferences={preferences}
         onPreferenceChange={handlePreferenceChange}
-        onBeforeCollapse={() => { setOpenOverlay(null); setShowSettings(false); setShowGroqKeyModal(false); }}
+        onBeforeCollapse={() => { setOpenOverlay(null); setShowSettings(false); }}
         onRevealRecording={() => { setSelectedSessionId(null); setShowDiagnostics(false); setShowArchive(false); setSetupDismissed(true); }}
         onOpenSettings={(tab) => { setSettingsTab(tab); setShowSettings(true); }}
       />

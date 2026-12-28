@@ -19,7 +19,6 @@ export interface UserPreferences {
   systemAudio?: boolean;
   systemAudioSource?: SystemAudioSource;
   recordingMode?: 'default' | 'live';
-  liveEngine?: 'local' | 'groq';
   audioBoost?: boolean;
   retranscriptionLanguage?: string | null;
   praxisProjectPath?: string | null;
@@ -35,11 +34,6 @@ export interface UserPreferences {
   autoDeleteWavThreshold?: number;
   // AUG-163: let the local model suggest meaning fixes for suspicious lines (accepted one by one in the transcript view)
   llmCorrections?: boolean;
-  // AUG-164: who fixes flagged lines when both the local model and Online text correction (Groq) are on
-  batchCorrectionEngine?: 'local' | 'groq';
-  // AUG-190: children of Online text (Groq); default on, only used while its consent is active
-  groqLiveCorrection?: boolean;
-  groqLiveActionItems?: boolean;
   // Compact Mode (AUG-156)
   compactEnabled?: boolean;
   compactMode?: CompactModePreference;
@@ -74,7 +68,6 @@ export const DEFAULT_PREFERENCES: Required<UserPreferences> = {
   systemAudio: true,
   systemAudioSource: 'auto',
   recordingMode: 'default',
-  liveEngine: 'local',
   audioBoost: false,
   retranscriptionLanguage: null,
   praxisProjectPath: null,
@@ -88,9 +81,6 @@ export const DEFAULT_PREFERENCES: Required<UserPreferences> = {
   autoDeleteWav: false,
   autoDeleteWavThreshold: 70,
   llmCorrections: false,
-  batchCorrectionEngine: 'local',
-  groqLiveCorrection: true,
-  groqLiveActionItems: true,
   compactEnabled: true,
   compactMode: 'follow',
   compactIndicatorWidget: 'dock-square',

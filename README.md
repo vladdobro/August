@@ -28,7 +28,7 @@ The `.exe` build checks for updates automatically (on launch and every 4 hours) 
 
 August is a local-first meeting transcription app. A React + Vite client talks to an Express + TypeScript
 server, which transcribes audio with `whisper.cpp` (v1.8.4) via a bundled `whisper-cli` binary — no audio
-ever needs to leave the machine unless you opt into Groq for live transcription. August ships two ways:
+ever needs to leave the machine. August ships two ways:
 as a web app you run at `localhost`, and as an Electron desktop app (`.dmg` / `.msi` / one-click `.exe`)
 that embeds the same server and adds a tray icon, a global hotkey, and native notifications.
 
@@ -51,7 +51,7 @@ npm run dev             # server on :3001, Vite dev server on :5175
 ```
 
 `npm run dev` runs `predev` first, so a fresh checkout works with just `install:all` + `dev`. Copy
-`.env.example` to `.env` in the repo root to override defaults (port, whisper paths, Groq key, etc.).
+`.env.example` to `.env` in the repo root to override defaults (port, whisper paths, etc.).
 
 ## Desktop app (Electron)
 
@@ -112,8 +112,7 @@ same progress modal as the web app.
 
 Inside that folder:
 
-- `data/` — sessions, uploads, captures, preferences, and the `.env` file written by
-  `POST /api/config/groq-key`
+- `data/` — sessions, uploads, captures, preferences, and an optional `.env` file with overrides
 - `whisper/models/` — the downloaded whisper model
 - `desktop-settings.json` — desktop-only settings (currently just the record hotkey)
 - `logs/main.log` — mirrored console output from the main process (rotates at 5 MB)
@@ -214,7 +213,6 @@ loaded, and exits — useful in CI to catch a broken packaged build quickly.
 | `YTDLP_PATH` | server | Override path to `yt-dlp` (video-site links) |
 | `YTDLP_MAX_DURATION_HOURS` | server | Longest video-site video accepted before download (default `4`) |
 | `AUGUST_DATA_DIR` | server | Writable data root; set automatically by the Electron shell |
-| `GROQ_API_KEY` | server | Enables Groq-backed live transcription (optional) |
 | `AUGUST_PORT` | electron | Fixed port for the embedded server (default: OS-assigned) |
 | `AUGUST_RENDERER_URL` / `AUGUST_API_URL` | electron (dev) | Vite/server URLs for `--dev` mode |
 | `AUGUST_SMOKE_TEST` | electron | Set to `1` to run the headless smoke test |

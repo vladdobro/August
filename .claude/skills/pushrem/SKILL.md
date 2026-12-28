@@ -36,7 +36,8 @@ Run every step in order. Stop and report on the first failure; never skip a step
 - Message: when `.praxis/tasks/to_review/` holds tasks changed in this diff, start with their titles (`[AUG-123] Title ...`); otherwise a one-line summary of the change. Then `; bump version to <new>`.
 - End with the attribution line from the session's system reminder (e.g. `Co-Authored-By: Claude ... <noreply@anthropic.com>`).
 - Windows: write the message to a file in the scratchpad and run `git commit -F <file>`. `git commit -F -` with a PowerShell here-string does not work (stdin is not passed).
-- Stage explicit paths or `git add -A` only after step 1 confirmed the whole list.
+- Stage explicit paths or `git add -A` only after step 1 confirmed the whole list. The bump commit holds `version` and `package.json`; `package-lock.json` is gitignored (version:sync updates it locally only), so do not stage it.
+- Never stage `.claude/settings.local.json` or `.claude/scheduled_tasks.lock` (personal / runtime) or runtime meeting data under `server/data/` (a dev server run can delete or rewrite it).
 
 ## 5. Push and trigger the release
 ```

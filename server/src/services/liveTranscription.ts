@@ -3,7 +3,7 @@
 // pipeline (routes/sessions.ts + services/whisper.ts) — it does not touch
 // that pipeline. The client streams short raw-PCM windows (captured
 // alongside, not instead of, the existing MediaRecorder capture) over this
-// socket; each window is decoded independently with whisper-cli and the
+// socket; each window is decoded independently with local whisper and the
 // resulting text is pushed straight back to the client for a live transcript
 // panel. Nothing here is persisted to disk beyond the lifetime of a chunk.
 //
@@ -16,16 +16,17 @@
 // capture; stopCapture() ends the tee, whose onEnd flushes the last partial
 // window here before the WAV is finalized.
 //
-// AUG-164: when the user opted into online text correction (Settings, consent
-// stored in preferences), each transcript frame carries an id and a
-// LiveTextCorrector pushes { type: 'correction', id, text } frames for settled
-// chunks; still nothing is persisted.
+// AUG-220: local whisper is the only live engine.
 //
 // AUG-199: with the Active session on (or a copilot mode on) the connection also fills a per-liveKey LiveFeed (in memory only) and, with the session on, joins the meeting assistant (assistant-* frames, services/assistantSession.ts).
 //
-// AUG-200: action-items-init with meetingOnly (a recording without Live Text) joins only the action-items store and the meeting assistant: no audio, capture, corrector, extractor, LiveFeed or copilot.
+// AUG-200: action-items-init with meetingOnly (a recording without Live Text) joins only the action-items store and the meeting assistant: no audio, capture, extractor, LiveFeed or copilot.
 //
-// AUG-165: with an action-items-init frame (liveKey per recording) the connection joins that recording's action-items store; when online text correction is active a LiveActionItemsExtractor collects items. Items and participants are persisted (pending file -> session folder on upload); live text still is not, except the short quote kept in an item's anchor (AUG-213). AUG-168: the extractor knows the live engine to space local fallback calls (120 s on local whisper).
+// AUG-165: with an action-items-init frame (liveKey per recording) the connection joins that recording's action-items store; a LiveActionItemsExtractor collects items with the local model when it is enabled and downloaded. Items and participants are persisted (pending file -> session folder on upload); live text still is not, except the short quote kept in an item's anchor (AUG-213).
+//
+// AUG-218: failed chunks never end the connection; { type: 'live-health', failing } is sent when a run of failures starts and when the next chunk succeeds. Reasons go to the log only.
+//
+// AUG-219: local chunks go to one whisper-server that keeps the model loaded while a Live session is open (liveWhisperServer.ts); whisper-cli is the fallback.
 
 import { randomUUID } from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
@@ -34,14 +35,13 @@ import path from 'node:path';
 import { WebSocketServer, WebSocket, type RawData } from 'ws';
 
 import { config } from '../config.js';
-import { runWhisper } from './whisper.js';
+import { runWhisper, WhisperError } from './whisper.js';
+import { holdLiveWhisper, liveWhisperState, transcribeWithLiveWhisper } from './liveWhisperServer.js';
+import { describeExit, gpuState } from './gpuBackend.js';
 import { FILLER_ONLY_TEXTS, isHallucination, normalize, stripCreditHallucination } from './transcriptMerger.js';
-import { transcribeWithGroq, GroqRateLimitError, GroqApiError } from './groqTranscription.js';
 import { attachLiveSink, CaptureError, type LiveSinkHandle } from './systemCapture.js';
 import { LivePcmFeeder, chunkStartMs, parseLiveControlFrame, SAMPLE_RATE } from './liveChunking.js';
-import { liveGroqTextFeatures } from './groqText.js';
-import { LiveTextCorrector } from './liveTextCorrection.js';
-import { openLiveActionItems, releaseLiveActionItems, LiveActionItemsExtractor, type LiveActionItemsStore } from './liveActionItems.js';
+import { openLiveActionItems, releaseLiveActionItems, localModelState, LiveActionItemsExtractor, type LiveActionItemsStore, type LocalModelState } from './liveActionItems.js';
 import { acquireLiveFeed, releaseLiveFeed, type LiveFeed } from './liveFeed.js';
 import { attachAssistantSocket, type AssistantSocketHandle } from './assistantSession.js';
 import { attachCopilotSocket, type CopilotSocketHandle } from './copilotEngine.js';
@@ -58,7 +58,10 @@ interface DecodedChunk {
 }
 
 const MAX_QUEUE_LENGTH = 6;
-const MAX_CONSECUTIVE_FAILURES = 3;
+// AUG-219: the first model load can take over 10 s on a cold disk, longer than MAX_QUEUE_LENGTH covers with two speakers. A loaded model
+// works through that backlog several times faster than speech, so those chunks are kept instead of dropped.
+const MAX_LOAD_BACKLOG = 40;
+const LIVE_BEHIND_CHUNKS = 3; // AUG-220: two speakers normally leave at most one or two chunks waiting; from here action items give the GPU back to whisper
 const CHUNK_TIMEOUT_MS = 20_000;
 
 // Live chunks are written next to the sessions dir (server/data/live-tmp),
@@ -130,6 +133,8 @@ function isLikelyFiller(text: string): boolean {
 }
 
 async function transcribeChunk(wavPath: string, language: string): Promise<string> {
+  const kept = await transcribeWithLiveWhisper(wavPath, language, CHUNK_TIMEOUT_MS);
+  if (kept !== null) return kept;
   const outputBase = wavPath.slice(0, -path.extname(wavPath).length);
   // Silero VAD (AUG-127): a chunk with no detected speech decodes to no segments, so it emits no line. Missing model → runWhisper warns once and decodes without VAD.
   const parsed = await runWhisper({
@@ -145,6 +150,20 @@ async function transcribeChunk(wavPath: string, language: string): Promise<strin
     .filter((t) => t.length > 0)
     .join(' ')
     .trim();
+}
+
+/// Log-only reason of a failed chunk (AUG-218). Never contains transcript text: whisper-cli prints segments to stdout, and only
+/// the exit info and stderr are used here.
+function describeChunkFailure(err: unknown): string {
+  // runWhisper wraps a process that could not be loaded in a second WhisperError, so the exit info may sit on the cause.
+  const exit = err instanceof WhisperError
+    ? err.exit ?? (err.cause instanceof WhisperError ? err.cause.exit : undefined)
+    : undefined;
+  // Live chunks have no trackingKey, so nothing but execFile's own timeout sets `killed` (a maxBuffer overflow carries a string code).
+  if (exit?.killed && typeof exit.code !== 'string') return `timeout after ${CHUNK_TIMEOUT_MS} ms`;
+  if (exit) return describeExit(exit);
+  const message = err instanceof Error ? err.message : String(err);
+  return message.split(/\r?\n/)[0].slice(0, 200);
 }
 
 interface QueuedChunk {
@@ -163,8 +182,8 @@ export function setupLiveTranscription(server: HttpServer): void {
     let stopped = false;
     let paused = false;
     let consecutiveFailures = 0;
-    let engine: 'local' | 'groq' = 'local';
-    let groqFallbackWarned = false;
+    let droppedChunks = 0;
+    let catchingUp = false;
     let captureSink: LiveSinkHandle | null = null;
 
     const detachCapture = () => {
@@ -179,17 +198,36 @@ export function setupLiveTranscription(server: HttpServer): void {
     };
 
     // AUG-165: action items of this recording (shared store per liveKey) and their extractor.
-    let groqTextActive: boolean | null = null;
-    let liveItemsOn = false;
+    let modelState: LocalModelState = 'off';
     let actionKey: string | null = null;
     let meetingOnly = false;
+    // AUG-219: loads the model before the first chunk; not for meeting-only sockets.
+    let releaseModel: (() => void) | null = null;
+    const holdModel = () => {
+      if (!releaseModel && !stopped && !meetingOnly) releaseModel = holdLiveWhisper();
+    };
+    const dropModel = () => {
+      releaseModel?.();
+      releaseModel = null;
+    };
     let actionStore: LiveActionItemsStore | null = null;
     let actionExtractor: LiveActionItemsExtractor | null = null;
     let unsubscribeActions: (() => void) | null = null;
-    const sendActionItems = (file: ActionItemsFile) => send({ type: 'action-items', enabled: liveItemsOn && !meetingOnly, groqText: groqTextActive === true, manual: meetingOnly, participants: file.participants, items: file.items });
+    const sendActionItems = (file: ActionItemsFile) => {
+      const offReason = meetingOnly ? 'manual' : modelState === 'off' ? 'model-off' : modelState === 'missing' ? 'model-missing' : null;
+      send({ type: 'action-items', enabled: offReason === null, offReason, participants: file.participants, items: file.items });
+    };
+    // Runs even while the model is off: it notices when the user switches it on.
     const maybeStartExtractor = () => {
-      if (stopped || meetingOnly || !actionStore || !liveItemsOn || actionExtractor) return;
-      actionExtractor = new LiveActionItemsExtractor(actionStore, undefined, { liveEngine: () => engine });
+      if (stopped || meetingOnly || !actionStore || actionExtractor) return;
+      actionExtractor = new LiveActionItemsExtractor(actionStore, undefined, {
+        liveBehind: () => queue.length >= LIVE_BEHIND_CHUNKS || liveWhisperState() === 'loading',
+        onModelState: (s) => {
+          if (s === modelState) return;
+          modelState = s;
+          if (actionStore) sendActionItems(actionStore.file);
+        },
+      });
       actionExtractor.start();
     };
     // AUG-199: live feed + meeting assistant. Default off: no feed, no assistant, no child unless the user turned the session on (consent current).
@@ -243,97 +281,57 @@ export function setupLiveTranscription(server: HttpServer): void {
       feed = null;
     };
 
-    let corrector: LiveTextCorrector | null = null;
-    void liveGroqTextFeatures().then((features) => {
-      groqTextActive = features.active;
-      liveItemsOn = features.actionItems;
-      if (features.active) console.log(`[live] Groq text: line fixes ${features.correction ? 'on' : 'off'}, action items ${features.actionItems ? 'on' : 'off'}`);
-      if (features.correction && !stopped && !meetingOnly) {
-        corrector = new LiveTextCorrector((id, text) => { send({ type: 'correction', id, text }); actionExtractor?.noteCorrection(id, text); feed?.correct(id, text); }, undefined, undefined, () => actionExtractor?.cloudCallPending === true);
-        corrector.start();
-      }
-      maybeStartExtractor();
-      if (actionStore) sendActionItems(actionStore.file);
-    }).catch(() => {
-      groqTextActive = false;
-      liveItemsOn = false;
-      if (actionStore) sendActionItems(actionStore.file);
-    });
-    const stopCorrector = () => {
-      corrector?.stop();
-      corrector = null;
-    };
-
     const processQueue = async () => {
       if (processing) return;
       processing = true;
 
       while (queue.length > 0 && !stopped) {
-        while (queue.length > MAX_QUEUE_LENGTH) {
-          queue.shift();
+        if (queue.length <= MAX_QUEUE_LENGTH) catchingUp = false;
+        const limit = catchingUp && liveWhisperState() === 'ready' ? MAX_LOAD_BACKLOG : MAX_QUEUE_LENGTH;
+        const overflow = queue.length - limit;
+        if (overflow > 0) {
+          queue.splice(0, overflow);
+          droppedChunks += overflow;
+          console.warn(`[live] queue full: dropped ${overflow} chunk(s), ${droppedChunks} since connect, queue=${queue.length}`);
         }
 
         const chunk = queue.shift()!;
         if (paused) continue;
 
-        await fs.mkdir(LIVE_TMP_DIR, { recursive: true });
         const wavPath = path.join(LIVE_TMP_DIR, `chunk-${randomUUID()}.wav`);
+        const startedAt = Date.now();
+        const modelWasReady = liveWhisperState() === 'ready';
 
         try {
+          // Inside the try: a throw out of this loop would leave `processing` set and silently end Live (AUG-218).
+          await fs.mkdir(LIVE_TMP_DIR, { recursive: true });
           await writeWav(wavPath, chunk.samples);
-          let text: string;
+          const text = await transcribeChunk(wavPath, chunk.language);
 
-          if (engine === 'groq') {
-            try {
-              text = await transcribeWithGroq(wavPath, chunk.language);
-            } catch (groqErr) {
-              if (groqErr instanceof GroqRateLimitError) {
-                if (!groqFallbackWarned) {
-                  send({ type: 'warning', message: 'Groq rate limit — falling back to local whisper' });
-                  groqFallbackWarned = true;
-                }
-              } else if (groqErr instanceof GroqApiError && groqErr.fatal) {
-                // No key or the key is rejected: retrying cannot help, stay local for this connection.
-                send({ type: 'warning', message: 'Groq unavailable — switching to local whisper' });
-                engine = 'local';
-              } else {
-                // AUG-164: a flaky network/VPN (403, 5xx, connection error) only costs this chunk; the next one tries Groq again.
-                if (!groqFallbackWarned) {
-                  send({ type: 'warning', message: 'Groq did not respond — this part was transcribed locally' });
-                  groqFallbackWarned = true;
-                }
-              }
-              text = await transcribeChunk(wavPath, chunk.language);
-            }
-          } else {
-            text = await transcribeChunk(wavPath, chunk.language);
+          if (consecutiveFailures > 0) {
+            console.log(`[live] transcription recovered after ${consecutiveFailures} failed chunk(s)`);
+            consecutiveFailures = 0;
+            send({ type: 'live-health', failing: false });
           }
-
-          consecutiveFailures = 0;
 
           if (!isLikelyFiller(text)) {
             const cleaned = stripCreditHallucination(text);
             if (cleaned.length > 0 && !isLikelyFiller(cleaned)) {
               const id = randomUUID();
               send({ type: 'transcript', id, speaker: chunk.speaker, text: cleaned });
-              corrector?.add(id, cleaned);
               actionExtractor?.addTranscript(id, chunk.speaker, cleaned, chunkStartMs(chunk.at, chunk.samples.length));
               feed?.push({ id, speaker: chunk.speaker, text: cleaned });
             }
           }
         } catch (err) {
+          // AUG-218: a failed chunk is skipped and Live goes on. Stopping after N failures was rejected: slow whisper runs come in
+          // bursts, and a stop also cut off action items, Copilot and Assistant until the user restarted Live by hand.
           consecutiveFailures++;
-          if (consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
-            send({
-              type: 'error',
-              message: 'Live transcription interrupted — too many consecutive failures',
-            });
-            stopped = true;
-            stopCorrector();
-            stopActionItems();
-          }
+          console.warn(`[live] chunk failed: backend=${gpuState.backend()}, reason=${describeChunkFailure(err)}, elapsed=${Date.now() - startedAt} ms, queue=${queue.length}, consecutive=${consecutiveFailures}`);
+          if (consecutiveFailures === 1) send({ type: 'live-health', failing: true });
         } finally {
           fs.unlink(wavPath).catch(() => {});
+          if (!modelWasReady && liveWhisperState() === 'ready') catchingUp = true;
         }
       }
 
@@ -348,6 +346,7 @@ export function setupLiveTranscription(server: HttpServer): void {
       }
       const feeder = new LivePcmFeeder((samples) => {
         if (stopped) return;
+        holdModel();
         queue.push({ speaker: 'Them', language, samples, at: Date.now() });
         void processQueue();
       });
@@ -376,6 +375,7 @@ export function setupLiveTranscription(server: HttpServer): void {
         try {
           const chunk = decodeChunkMessage(data);
           if (chunk.samples.length > 0) {
+            holdModel();
             queue.push({ ...chunk, at: Date.now() });
             void processQueue();
           }
@@ -392,7 +392,7 @@ export function setupLiveTranscription(server: HttpServer): void {
           stopped = true;
           queue.length = 0;
           detachCapture();
-          stopCorrector();
+          dropModel();
           stopActionItems();
           break;
         case 'pause':
@@ -402,21 +402,20 @@ export function setupLiveTranscription(server: HttpServer): void {
           paused = false;
           if (queue.length > 0) void processQueue();
           break;
-        case 'config':
-          if (meetingOnly) break;
-          engine = frame.engine;
-          break;
         case 'attach-capture':
           if (meetingOnly) break;
+          holdModel();
           attachCapture(frame.captureId, frame.language);
           break;
         case 'action-items-init':
           if (actionKey) break; // one store per connection
           actionKey = frame.liveKey;
-          if (frame.meetingOnly) { meetingOnly = true; queue.length = 0; stopCorrector(); detachCapture(); }
-          void openLiveActionItems(frame.liveKey).then((store) => {
+          if (frame.meetingOnly) { meetingOnly = true; queue.length = 0; detachCapture(); dropModel(); }
+          if (!meetingOnly) holdModel();
+          void Promise.all([openLiveActionItems(frame.liveKey), localModelState()]).then(([store, state]) => {
             if (stopped) { releaseLiveActionItems(frame.liveKey); return; }
             actionStore = store;
+            modelState = state; // before subscribe, so the first frame is right
             if (frame.recordingStartedAt) store.setRecordingStartedAt(frame.recordingStartedAt);
             if (frame.participants) store.setParticipants(frame.participants);
             unsubscribeActions = store.subscribe(sendActionItems);
@@ -460,7 +459,7 @@ export function setupLiveTranscription(server: HttpServer): void {
       stopped = true;
       queue.length = 0;
       detachCapture();
-      stopCorrector();
+      dropModel();
       stopActionItems();
     });
   });

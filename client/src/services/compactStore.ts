@@ -1,4 +1,4 @@
-import type { ActionItem, Participants } from '../types';
+import type { ActionItemsOffReason, ActionItem, Participants } from '../types';
 import type { LiveLine, LiveStatus } from '../components/LiveTranscriptPanel';
 
 export interface CompactSnapshot {
@@ -7,6 +7,7 @@ export interface CompactSnapshot {
   lines: LiveLine[];
   liveStatus: LiveStatus | null;
   liveError: string | null;
+  liveTextFailing: boolean; // AUG-218
   captureLost: boolean;
   elapsedSeconds: number;
   levels: number[];
@@ -15,7 +16,7 @@ export interface CompactSnapshot {
   actionItems: ActionItem[]; // AUG-165
   participants: Participants;
   actionEnabled: boolean | null;
-  actionOffReason: 'groq' | 'items' | 'manual' | null;
+  actionOffReason: ActionItemsOffReason | null;
   meeting: boolean; // AUG-200: meeting-only socket (action items without Live Text)
   micMuted: boolean; // AUG-181
   mutedHint: boolean; // AUG-181: speaking while muted
@@ -51,6 +52,7 @@ let snapshot: CompactSnapshot = {
   lines: [],
   liveStatus: null,
   liveError: null,
+  liveTextFailing: false,
   captureLost: false,
   elapsedSeconds: 0,
   levels: new Array(12).fill(0),

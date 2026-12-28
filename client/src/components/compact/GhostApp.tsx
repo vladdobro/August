@@ -60,7 +60,7 @@ const GhostCaption: React.FC<GhostCaptionProps> = ({ state, send, sendAction }) 
   const done = state.phase === 'done';
   const lost = state.captureLost;
   const alert = interrupted || lost || done;
-  const tag = statusTag(state.liveStatus, state.live);
+  const tag = statusTag(state.liveStatus, state.live, state.liveTextFailing);
   const ctx = useCtxBadge(); // AUG-201: hint count; in Ghost Caption CTX n opens the compact Copilot window
   const panelsOn = canCompactPanels(); // AUG-201: desktop shell has compact panels
   const ctxShown = ctx.count > 0 && !lost;
@@ -512,6 +512,7 @@ const PLACEHOLDER = (widget: GhostWidget): GhostState => ({
   lineCount: 0,
   showCount: false,
   liveStatus: 'connecting',
+  liveTextFailing: false,
   captureLost: false,
   elapsedSeconds: 0,
   actionItems: [],

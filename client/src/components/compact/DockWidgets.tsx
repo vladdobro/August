@@ -129,7 +129,7 @@ export const DockStrip: React.FC<StripProps> = ({ snap, actions, onExpand, onSwi
     if (bodyRef.current) bodyRef.current.scrollTop = bodyRef.current.scrollHeight;
   };
 
-  const tag = statusTag(snap.liveStatus, snap.live);
+  const tag = statusTag(snap.liveStatus, snap.live, snap.liveTextFailing);
   const paused = snap.liveStatus === 'paused';
   const interrupted = snap.liveStatus === 'interrupted';
   const inactive = !snap.live || interrupted || snap.liveStatus === 'stopped';
@@ -256,8 +256,8 @@ export const DockSquare: React.FC<SquareProps> = ({ snap, actions, onExpand, onS
   const lost = snap.captureLost;
   const ctx = useCtxBadge();
 
-  const tagLabel = lost ? 'LOST' : paused ? 'PAUSED' : snap.micMuted ? (snap.dualTrack ? 'SYS · MIC OFF' : 'MIC OFF') : (snap.dualTrack ? 'MIC + SYS' : 'MIC');
-  const tagTone = lost ? 'error' : paused ? 'pause' : snap.micMuted ? 'muted' : 'idle';
+  const tagLabel = lost ? 'LOST' : paused ? 'PAUSED' : snap.liveTextFailing ? 'TEXT GAPS' : snap.micMuted ? (snap.dualTrack ? 'SYS · MIC OFF' : 'MIC OFF') : (snap.dualTrack ? 'MIC + SYS' : 'MIC');
+  const tagTone = lost ? 'error' : paused ? 'pause' : snap.liveTextFailing ? 'pause' : snap.micMuted ? 'muted' : 'idle';
 
   return (
     <div className={`compact-square${hint ? ' compact-square--hint' : ''}`}>

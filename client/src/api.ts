@@ -1,4 +1,4 @@
-import type { ActionItemsFile, AssistantStatus, CopilotMode, CaptureCapabilities, CorrectionStatus, CorrectionsFile, HealthStatus, LlmModelId, LlmModelInfo, LlmStatus, GroqTextStatus, ModelSetupStatus, MuteInterval, ServerCapture, SessionAudioInfo, SessionAudioTrack, SessionMetadata, StorageSummary, TranscriptionLanguage } from './types';
+import type { ActionItemsFile, AssistantStatus, CopilotMode, CaptureCapabilities, CorrectionStatus, CorrectionsFile, HealthStatus, LlmModelId, LlmModelInfo, LlmStatus, ModelSetupStatus, MuteInterval, ServerCapture, SessionAudioInfo, SessionAudioTrack, SessionMetadata, StorageSummary, TranscriptionLanguage } from './types';
 
 export interface UploadProgress {
   loaded: number;
@@ -59,25 +59,6 @@ export async function disableLlm(): Promise<LlmStatus> {
 export async function retryLlmDownload(): Promise<LlmStatus> {
   const res = await fetch(`${API_BASE}/llm/download`, { method: 'POST' });
   return handleJsonResponse<LlmStatus>(res);
-}
-
-export async function fetchGroqTextStatus(): Promise<GroqTextStatus> {
-  const res = await fetch(`${API_BASE}/groq-text/status`);
-  return handleJsonResponse<GroqTextStatus>(res);
-}
-
-export async function enableGroqText(): Promise<GroqTextStatus> {
-  const res = await fetch(`${API_BASE}/groq-text/enable`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ accept: true }),
-  });
-  return handleJsonResponse<GroqTextStatus>(res);
-}
-
-export async function disableGroqText(): Promise<GroqTextStatus> {
-  const res = await fetch(`${API_BASE}/groq-text/disable`, { method: 'POST' });
-  return handleJsonResponse<GroqTextStatus>(res);
 }
 
 export async function browseLlmFolder(): Promise<{ path: string | null }> {
@@ -336,15 +317,6 @@ export async function transcribeFromUrl(url: string, language: TranscriptionLang
 export async function checkHealth(): Promise<HealthStatus> {
   const res = await fetch(`${API_BASE}/health`);
   return handleJsonResponse<HealthStatus>(res);
-}
-
-export async function saveGroqKey(key: string): Promise<{ ok: boolean; groqAvailable: boolean }> {
-  const res = await fetch(`${API_BASE}/config/groq-key`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key }),
-  });
-  return handleJsonResponse<{ ok: boolean; groqAvailable: boolean }>(res);
 }
 
 export async function fetchSetupStatus(): Promise<ModelSetupStatus> {

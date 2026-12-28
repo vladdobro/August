@@ -55,7 +55,6 @@ export interface HealthStatus {
   modelError?: string | null;
   ffmpegAvailable: boolean;
   ffmpegMessage?: string | null;
-  groqAvailable: boolean;
   // 'cpu' when whisper runs without the GPU (platform default, WHISPER_USE_GPU=0, or runtime fallback — AUG-116).
   gpuBackend?: 'vulkan' | 'metal' | 'cuda' | 'cpu' | 'unknown';
   gpuEngine?: 'cpu' | 'cuda';
@@ -136,15 +135,8 @@ export interface LlmLocation {
   freeBytes: number | null;
 }
 
-export interface GroqTextStatus {
-  enabled: boolean;
-  consentAt: string | null;
-  consentStale: boolean;
-  groqAvailable: boolean;
-  model: string;
-  /// AUG-164: Groq keeps refusing requests from this network (region block); corrections are skipped meanwhile.
-  blocked: boolean;
-}
+/// Why items are not collected automatically (AUG-220). 'manual' = recording without Live Text.
+export type ActionItemsOffReason = 'manual' | 'model-off' | 'model-missing';
 
 export interface LlmStatus {
   enabled: boolean;

@@ -1,18 +1,19 @@
 # Semantic Confidence & Transcript Post-Processing Research (AUG-161)
 
-> Research (AUG-161). Implemented by AUG-163: L1+L2 text statistics (textStats.ts), L4 perplexity on the AUG-162 local model (Qwen2.5 1.5B/3B via llama-server, not the 0.5B proposed here) and confidence-gated local meaning corrections shown as Accept/Reject suggestions (L5 in a guarded form, despite the 'not recommended' verdict below). Thresholds and validation results live in project-context/transcription/README.md. Zero-cost constraint: only local solutions and the Groq free tier are considered; paid APIs and paid tiers are out of scope. Figures marked "reported" come from third-party sources or model cards fetched 2026-10-30 and must be re-verified before a task is created.
+> Research (AUG-161). Implemented by AUG-163: L1+L2 text statistics (textStats.ts), L4 perplexity on the AUG-162 local model (Qwen2.5 1.5B/3B via llama-server, not the 0.5B proposed here) and confidence-gated local meaning corrections shown as Accept/Reject suggestions (L5 in a guarded form, despite the 'not recommended' verdict below). Thresholds and validation results live in project-context/transcription/README.md. Zero-cost constraint: only local solutions and the Groq free tier were considered; paid APIs and paid tiers were out of scope. Figures marked "reported" come from third-party sources or model cards fetched 2026-10-30 and must be re-verified before a task is created.
+> Groq was removed from August in AUG-220 (why: project-context/architecture/README.md, Groq removal decision). The cloud track (C1, C2) below is history, kept for its findings, and is not an option now.
 
 ## TL;DR
 
 - confidenceScore (server/src/services/confidenceScore.ts, AUG-152) is purely acoustic/decoder-side: it never looks at the words. A fluent-sounding hallucination, a repetition loop, or text decoded in the wrong language can score high.
 - The app has no translation step (no `--translate`; nothing in server/src or client/src translates). The task's "after translation the text becomes word salad" is read as: whisper decoding a non-target or mixed language under `--language auto`, or a future translation feature. Semantic scoring of the final text covers both cases.
-- Two tracks evaluated, both zero-cost: local (offline) and cloud limited to the Groq LLM free tier through the existing GROQ_API_KEY infrastructure; paid APIs and paid tiers are out of scope.
+- Two tracks evaluated, both zero-cost: local (offline) and cloud limited to the Groq LLM free tier through the GROQ_API_KEY infrastructure of that time; paid APIs and paid tiers were out of scope.
 - Highest value per cost: a zero-model "text statistics" layer (gzip compression ratio, out-of-vocabulary ratio, words-per-second, local token-probability contrasts) added to the existing formula — < 10 MB, < 50 ms, both platforms.
 - Best true semantic signal that fits the ~874 MB whisper budget: perplexity from a ~0.5B GGUF model (Qwen2.5-0.5B-Instruct Q4_K_M, 491 MB) run through a llama.cpp release binary spawned exactly like whisper-cli; opt-in download like the CUDA engine.
-- Only cloud option: Groq `llama-3.1-8b-instant` on the free tier (reported 30 RPM, 6K TPM, 500K TPD), gated to low-confidence segments only; must stay opt-in behind the existing Groq key because transcript text leaves the machine.
+- Only cloud option at that time (removed in AUG-220): Groq `llama-3.1-8b-instant` on the free tier (reported 30 RPM, 6K TPM, 500K TPD), gated to low-confidence segments only; it had to stay opt-in behind the Groq key because transcript text leaves the machine.
 - Local generative correction is not recommended: ≤ 1B models fabricate content, ≥ 1.5B models blow the disk/RAM budget (Phi-3.5-mini Q4_K_M is 2.39 GB).
 - The auto-delete-WAV gate (AUG-152) is the only destructive consumer of the score; any semantic term must only lower the score, never raise it, until validated on labelled sessions.
-- Ranked shortlist: (1) text-statistics layer, (2) local 0.5B perplexity, (3) Groq confidence-gated correction, (4) multilingual embedding coherence, (5) rule-based segment stitching in the merger.
+- Ranked shortlist: (1) text-statistics layer, (2) local 0.5B perplexity, (3) Groq confidence-gated correction (obsolete since AUG-220), (4) multilingual embedding coherence, (5) rule-based segment stitching in the merger.
 - Implementation notes (AUG-163): perplexity is read via GBNF-forced continuation on llama-server /v1/completions (no prompt-logprob echo); a relative k × median rule misses a uniformly bad session, so an absolute median-PPL ceiling (600) was added; loops are short on the timeline, so a fixed per-loop penalty was added.
 - Also known as: confidence, transcription confidence, confidence score, transcription quality score, confidenceScore, semantic confidence, text coherence score, transcript post-processing, ASR error correction, perplexity scoring, Groq LLM quality check (AUG-161).
 
@@ -119,18 +120,18 @@ Candidate models (size reported from HF model cards 2026-10-30):
 - Cost 0. Integration Low (transcriptMerger.ts + tests). Quality: readability only.
 - Verdict: cheap, independent of the confidence work.
 
-## Cloud track
+## Cloud track (obsolete: Groq removed in AUG-220)
 
 ### C1. Groq LLM inference (reuse existing key and client pattern)
 
 - Production text models on Groq as of 2026-10-30 (console.groq.com/docs/models): llama-3.1-8b-instant, llama-3.3-70b-versatile, openai/gpt-oss-20b, openai/gpt-oss-120b (all 131K context). Preview models are unsuitable (may be discontinued at short notice).
 - Scope: free tier only. Paid tiers and per-token billing are out of scope for this research; the design must degrade gracefully (skip the check) when a free-tier limit is hit, never upgrade silently.
-- Free-tier limits for llama-3.1-8b-instant (reported, verify at console.groq.com/settings/limits): 30 RPM, 14,400 RPD, 6,000 TPM, 500K TPD. These are separate from the whisper-large-v3 limits (20 RPM) that groqTranscription.ts enforces with its own RateLimiter.
+- Free-tier limits for llama-3.1-8b-instant (reported, verify at console.groq.com/settings/limits): 30 RPM, 14,400 RPD, 6,000 TPM, 500K TPD. These are separate from the whisper-large-v3 limits (20 RPM) that groqTranscription.ts enforced with its own RateLimiter.
 - Two uses:
   - (a) scoring — send batches of ~20–30 numbered segments, ask for a JSON array of coherence 0–10 plus a boolean "nonsense";
   - (b) correction — only segments flagged low by the local score, prompt "fix ASR errors; do not add, remove or reorder information; return the input unchanged if unsure", temperature 0, show result as a suggestion diff.
 - Token budget per 60-min meeting on 8b (free tier, money 0): scoring ≈ 15K in + 1K out; gated correction (10–20 % of segments) ≈ 3K in + 3K out; full-transcript correction ≈ 15K in + 15K out. Against the reported 500K TPD this is roughly 15–30 meetings per day. Latency: Groq decodes hundreds to 1000+ tok/s; one batched call ≈ 1–3 s. The 6K TPM cap spreads a full meeting over 3+ minutes — acceptable as a background job after transcription.
-- Privacy: the whole transcript text leaves the machine (live Groq already sends audio chunks, so the precedent exists, but post-recording data has so far stayed strictly local — see rule "Groq only as opt-in live engine"). Decision 2026-10-30: context-router.md's PROJECT SPECIFIC RULE now reads "everything is local unless the user decides otherwise"; opt-in cloud features need a consent screen naming the recipient and the user's own API credential. Must be a separate opt-in toggle ("Send transcript text to Groq for quality check"), visible only when GROQ_API_KEY is set, default off; check Groq's data-retention/no-training terms before shipping. Enterprise or confidential meetings keep it off.
+- Privacy: the whole transcript text leaves the machine (at that time live Groq already sent audio chunks, so the precedent existed, but post-recording data had stayed strictly local — see rule "Groq only as opt-in live engine"). Decision 2026-10-30: context-router.md's PROJECT SPECIFIC RULE now reads "everything is local unless the user decides otherwise"; opt-in cloud features need a consent screen naming the recipient and the user's own API credential. Must be a separate opt-in toggle ("Send transcript text to Groq for quality check"), visible only when GROQ_API_KEY is set, default off; check Groq's data-retention/no-training terms before shipping. Enterprise or confidential meetings keep it off.
 - Integration: Low — new service (e.g. groqTextQuality.ts) calling https://api.groq.com/openai/v1/chat/completions with the same Authorization header, error classes and a second RateLimiter instance; hook after computeConfidence in the sessions route; optional per-segment flags persisted in session.json.
 - Quality: 8B instruct is good at "is this coherent" and at light ASR cleanup in en/ru; fabrication risk is real for rewrites → gating + unchanged-if-unsure rule.
 
@@ -148,14 +149,14 @@ Candidate models (size reported from HF model cards 2026-10-30):
 | L4 0.5B perplexity | Local | 491 MB (opt-in) | ≈ 0.7–1 GB | ≈ 10–60 s CPU, a few s GPU | 0 | Medium | gibberish, word salad, wrong-lang, loops; fragments only with context prefix | None (scoring only) | Fully local |
 | L5 local generative correction | Local | 0.8–2 GB | 1.5–3 GB | 1–3 min per 10 % rewritten (CPU) | 0 | Medium–High | corrects gibberish/word salad | High | Fully local |
 | L6 rule-based stitching | Local | 0 | 0 | negligible | 0 | Low | fragments (readability only) | — | Fully local |
-| C1-score (Groq 8B, free tier) | Cloud | 0 | 0 | ≈ 1–3 s per call (3+ min on free-tier TPM cap) | 0 (free tier) | Low | gibberish, word salad, wrong-lang, loops, fragments | — | Transcript text leaves machine; opt-in |
-| C1-correct (Groq 8B, gated, free tier) | Cloud | 0 | 0 | ≈ 1–3 s per call | 0 (free tier) | Low | corrects gibberish, word salad, wrong-lang, fragments | Medium (gating + unchanged-if-unsure) | Transcript text leaves machine; opt-in |
+| C1-score (Groq 8B, free tier; obsolete) | Cloud | 0 | 0 | ≈ 1–3 s per call (3+ min on free-tier TPM cap) | 0 (free tier) | Low | gibberish, word salad, wrong-lang, loops, fragments | — | Transcript text leaves machine; opt-in |
+| C1-correct (Groq 8B, gated, free tier; obsolete) | Cloud | 0 | 0 | ≈ 1–3 s per call | 0 (free tier) | Low | corrects gibberish, word salad, wrong-lang, fragments | Medium (gating + unchanged-if-unsure) | Transcript text leaves machine; opt-in |
 
 ## Ranked shortlist (3–5 realistic approaches)
 
 1. L1+L2 "layer 1" text statistics + whisper-internal contrasts — local, free, < 10 MB, Low complexity, fixes loops/gibberish/wrong-language blindness; does not judge fluent word salad.
 2. L4 local 0.5B perplexity via llama.cpp binary + Qwen2.5-0.5B-Instruct Q4_K_M (491 MB, opt-in) — local, free, Medium complexity, real semantic signal, reuses the whisper-cli binary pattern on both platforms.
-3. C1 Groq confidence-gated correction + scoring with llama-3.1-8b-instant — cloud, free tier only (money 0, daily token cap), Low complexity, best correction quality, privacy opt-in; fabrication controlled by gating and unchanged-if-unsure.
+3. Obsolete since AUG-220: C1 Groq confidence-gated correction + scoring with llama-3.1-8b-instant — cloud, free tier only (money 0, daily token cap), Low complexity, best correction quality, privacy opt-in; fabrication controlled by gating and unchanged-if-unsure.
 4. L3 multilingual embedding coherence (≈ 120 MB int8 via transformers.js) — local, free, Medium complexity (native ONNX runtime in Electron), secondary signal only.
 5. L6 rule-based stitching in TranscriptMerger — local, free, Low complexity, readability not correctness.
 
@@ -163,7 +164,7 @@ Honorable mentions / rejected: L5 local generative correction (budget + fabricat
 
 ## Trade-off matrix (local vs cloud)
 
-| Dimension | Local layer 1 (L1+L2) | Local 0.5B PPL (L4) | Groq 8B free tier (C1) |
+| Dimension | Local layer 1 (L1+L2) | Local 0.5B PPL (L4) | Groq 8B free tier (C1, obsolete) |
 |---|---|---|---|
 | Marginal cost | 0 | 0 | 0 within the free tier (reported 30 RPM / 6K TPM / 500K TPD) |
 | Disk | < 10 MB | 491 MB + llama.cpp binary | 0 |
@@ -178,20 +179,20 @@ Honorable mentions / rejected: L5 local generative correction (budget + fabricat
 
 - Build a labelled set: ≥ 20 sessions (en + ru, clean and noisy, at least 3 known-bad: loop, wrong-language, silence hallucination); human 0–10 coherence per segment.
 - Report Spearman correlation of each signal with the labels and the false-high rate at the auto-delete threshold (70); the semantic term must only lower the score.
-- Measure real CPU/GPU latency for L4 on the Windows CUDA box and an Apple Silicon Mac; measure Groq free-tier wall time for one meeting.
+- Measure real CPU/GPU latency for L4 on the Windows CUDA box and an Apple Silicon Mac.
 
 ## Recommended follow-up tasks (not created)
 
 1. Layer 1: text statistics + token-contrast terms in confidenceScore (L1+L2), with the labelled-set validation.
 2. Opt-in local semantic scorer: llama.cpp binary + Qwen2.5-0.5B GGUF download in setup.ts, `runLlama()`, perplexity term (L4).
-3. Opt-in Groq transcript quality check + gated correction suggestions (C1), separate privacy toggle.
+3. Obsolete since AUG-220: opt-in Groq transcript quality check + gated correction suggestions (C1), separate privacy toggle.
 4. Merger stitching + low-confidence short-utterance rule (L6, phantom-lines fixes 3/5).
 5. Optional: embedding coherence (L3).
 
 ## Open questions
 
 - Does the user actually mean whisper's wrong-language decode, or a planned translation feature? (determines whether scoring runs on source or translated text)
-- Is sending transcript text to Groq acceptable at all for post-recording sessions, given the "post-recording stays local" rule?
+- Is sending transcript text to Groq acceptable at all for post-recording sessions, given the "post-recording stays local" rule? Closed: Groq was removed in AUG-220.
 - Which languages must the word lists / LM cover beyond en and ru?
 - Should the semantic term be allowed to block auto-delete independently (AND gate) rather than only subtract from the score?
 
@@ -199,14 +200,14 @@ Honorable mentions / rejected: L5 local generative correction (budget + fabricat
 
 - confidenceScore (module): part of the August server; computes the acoustic 0–100 transcription confidence that every approach here would extend with a semantic penalty term.
 - TranscriptMerger (module): part of the August server; its filler / blacklist / repeat drops are the only text-derived signal the current score has, and L6 extends its joining rules.
-- groqTranscription (module): part of the August server; its Authorization header, RateLimiter and error classes are the template for a Groq text-quality service (C1).
-- Groq (integration): hosted inference vendor; C1 would call its OpenAI-compatible chat completions endpoint with llama-3.1-8b-instant within the free tier only.
+- groqTranscription (module, removed in AUG-220): was part of the August server; its Authorization header, RateLimiter and error classes were the template for a Groq text-quality service (C1).
+- Groq (integration, removed in AUG-220): hosted inference vendor; C1 would have called its OpenAI-compatible chat completions endpoint with llama-3.1-8b-instant within the free tier only.
 - llama.cpp (technology): GGUF inference runtime whose release binaries (llama-perplexity, llama-cli) L4 would spawn like whisper-cli on win-x64 and darwin-arm64.
 - node-llama-cpp (technology): N-API binding to llama.cpp with prebuilt Metal / CUDA / Vulkan modules; the alternative runtime for L4.
 - transformers.js (technology): ONNX runtime for Node that L3 would use for int8 sentence-embedding models.
 - Qwen2.5-0.5B-Instruct (technology): 491 MB Q4_K_M GGUF model recommended for L4 perplexity scoring.
 - confidenceScore depends on TranscriptMerger for the dropped-segment count.
-- C1 integrates with Groq and depends on groqTranscription's client pattern.
+- C1 would have integrated with Groq and depended on groqTranscription's client pattern (both removed in AUG-220).
 
 ## Sources
 

@@ -268,6 +268,7 @@ const CompactLayer: React.FC<CompactLayerProps> = (props) => {
       lineCount: s.lines.length,
       showCount: !isTranscriptWidget(w) && s.live,
       liveStatus: s.liveStatus,
+      liveTextFailing: s.liveTextFailing,
       captureLost: s.captureLost,
       elapsedSeconds: phaseRef.current === 'done' ? lastElapsedRef.current : s.elapsedSeconds,
       actionItems: s.actionItems,

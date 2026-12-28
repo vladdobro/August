@@ -1,0 +1,19 @@
+{
+  "id": "AUG-220-h0wb0b",
+  "assignee": "jarvis.json",
+  "priority": "high",
+  "status": "to_review",
+  "title": "[AUG-220] Remove Groq from August and run Live transcription, action items, corrections and titles on local models only",
+  "why_we_need_this": "Decision by Vlad on 2026-12-28: Groq leaves the product and the local model is improved instead.\n\nGroq does not fit real meetings. Verified with the user's key: 100 speech requests per day per model, which is about 5-7 minutes of Live at the usual 15-20 requests/min. After that every request returns 429 and Live drops to local whisper. The text features hit limits too: on 2026-12-28 Groq text had 70 successful calls and 257 skipped ones.\n\nRemoving it gives one predictable engine, no API key or consent setup, no meeting audio or text sent to Groq, and less code to maintain.",
+  "acceptance_criteria": "- [ ] August makes no requests to `api.groq.com`; a case-insensitive search for \"groq\" in `client/src`, `server/src`, `electron`, `.env.example` and `README.md` finds only the upgrade code that cleans old settings\n- [ ] Live transcription always uses local whisper; the engine choice, the Groq key window, the online text consent window and all Groq settings and hints are gone from the UI\n- [ ] Live action items work with the local language model and no longer depend on Groq consent; when the local model is off or missing, the panel says so and manual items still work\n- [ ] Post-meeting corrections and the suggested meeting title use the local language model when it is enabled; when it is not, they are skipped without an error\n- [ ] Live line fixes, which only Groq performed, are removed together with their setting\n- [ ] Upgrade: saved preferences with `liveEngine: \"groq\"`, `groqTextEnabled`, `groqTextConsent` or `batchCorrectionEngine: \"groq\"` load without errors and switch to local; the `GROQ_API_KEY` line is removed from the app's data `.env`, all other lines stay unchanged\n- [ ] The Groq routes (`/api/groq-text/*`, `/api/config/groq-key`) and `groqAvailable` in `/api/health` are removed, and no client code calls them\n- [ ] Copilot and Assistant (Claude) work as before\n- [ ] Existing tests that do not cover Groq pass, and the type check and client build pass",
+  "important_constraints": "- Order: 3/4. Depends on: AUG-218-zhytrj, AUG-219-8zep6u. Blocks: AUG-221-mwltfi (project-context update). Do not release this before AUG-219: without it local whisper does not keep up with speech.\n- Main places: @server/src/services/groqTranscription.ts, @server/src/services/groqText.ts, @server/src/routes/groqText.ts, @server/src/services/liveTranscription.ts, @server/src/services/liveActionItems.ts, @server/src/services/liveTextCorrection.ts, @server/src/services/semanticCheck.ts, @client/src/components/SettingsModal.tsx, @client/src/components/RecordingModePicker.tsx, @client/src/components/FileUpload.tsx, @client/src/components/GroqKeyModal.tsx, @client/src/components/GroqTextConsentModal.tsx.\n- `liveGroqTextFeatures()` currently decides whether live action items run at all: replace that condition, do not just delete it.\n- Live whisper and the local language model share the GPU: action items must not make Live fall behind.\n- Works on Windows and macOS. Check the Groq mention in @electron/build/entitlements.mac.plist: remove the entitlement only if nothing else needs it.\n- Also update the Groq mention in @context-router.md (repository root, outside `project-context/`).\n- Existing tests that cover removed Groq code may be deleted or adjusted; do not add new tests unless the user asks.\n- Knowledge in `project-context/` is not edited here; AUG-221-mwltfi does that.",
+  "labels": [
+    "refactor",
+    "live-transcription",
+    "route:code"
+  ],
+  "on_hold_reason": "",
+  "contextRouterIncluded": true,
+  "created_at": 1798464523668,
+  "column_entered_at": 1798479668505
+}

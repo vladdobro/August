@@ -1,0 +1,19 @@
+{
+  "id": "AUG-218-zhytrj",
+  "assignee": "jarvis.json",
+  "priority": "high",
+  "status": "to_review",
+  "title": "[AUG-218] Keep Live transcription running after local whisper failures and log why chunks fail",
+  "why_we_need_this": "On 2026-12-28 Live transcription stopped several times during real meetings with \"Live transcription interrupted — too many consecutive failures\". Restarting helped only for a few minutes.\n\nFindings:\n- The Groq daily limit (100 requests) ran out, so chunks went to local whisper-cli, which reloads the 834 MB model on every call. Measured on the user's PC (RTX 4060, CUDA): one 4 s chunk exceeded the 20 s timeout, the others took 4.2–9.6 s.\n- Three failures in a row set `stopped = true` for the connection in @server/src/services/liveTranscription.ts, and Live never recovers.\n- The catch block drops the error, so main.log has no reason for the stop. Timeouts are the most likely cause, not a confirmed one.\n\nGroq is being removed from the product (decision of 2026-12-28), so this task covers only the resilience of Live itself.",
+  "acceptance_criteria": "- [ ] Three or more consecutive chunk failures do not stop Live: failed chunks are skipped, later chunks are still transcribed, and action items, Copilot and Assistant stay attached\n- [ ] While chunks are failing the user sees a short, plain warning, and it clears after the next successful chunk\n- [ ] Every failed chunk writes one log line with the engine, the reason (timeout or exit code), the elapsed time and the queue length, without transcript text\n- [ ] Chunks dropped because the queue is full are logged with their count\n- [ ] Existing server tests and the type check pass",
+  "important_constraints": "- Order: 1/3. Blocks: AUG-219-8zep6u, AUG-220-h0wb0b.\n- Out of scope: Groq limits, chunk merging and any new Groq code (Groq is removed in AUG-220-h0wb0b); keeping the whisper model loaded (AUG-219-8zep6u).\n- Shared code for Windows and macOS: behaviour must stay correct on both (CUDA/CPU and Metal).\n- The recording and the post-meeting transcription pipeline must not change.\n- Technical details (method names, exit codes) go to logs only, not to the UI.\n- Do not add new tests unless the user asks.",
+  "labels": [
+    "bug",
+    "live-transcription",
+    "route:code"
+  ],
+  "on_hold_reason": "",
+  "contextRouterIncluded": true,
+  "created_at": 1798464211263,
+  "column_entered_at": 1798473113018
+}

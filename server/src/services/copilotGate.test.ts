@@ -81,7 +81,7 @@ describe('gateFire', () => {
   });
 
   test('English triggers', () => {
-    for (const line of ['As discussed, the export stays', 'We agreed to ship it Friday', 'last time we said', 'remember when we picked Groq']) {
+    for (const line of ['As discussed, the export stays', 'We agreed to ship it Friday', 'last time we said', 'remember when we picked Postgres']) {
       expect(gateFire(line), line).toEqual({ rule: 'trigger' });
     }
   });

@@ -141,7 +141,6 @@ export type LiveControlFrame =
   | { type: 'stop' }
   | { type: 'pause' }
   | { type: 'resume' }
-  | { type: 'config'; engine: 'local' | 'groq' }
   | { type: 'attach-capture'; captureId: string; language: string }
   | { type: 'action-items-init'; liveKey: string; participants: { me: string; them: string } | null; meetingOnly?: true; recordingStartedAt?: number }
   | { type: 'participants'; me: string; them: string }
@@ -164,7 +163,7 @@ const ASSISTANT_MAX_TEXT = 4000;
 const frameProjectPath = (v: unknown): string | null => (typeof v === 'string' && v.trim().length > 0 && v.length <= 1024 ? v : null);
 
 /// Parses one text WebSocket frame. Returns null for malformed JSON, unknown
-/// types, a config frame with an unknown engine, or an attach-capture frame
+/// types, or an attach-capture frame
 /// without a non-empty string captureId. attach-capture's language defaults to 'auto'.
 /// AUG-165: also action-items-init (valid liveKey, optional participants; AUG-200: optional meetingOnly), participants, action-item-edit
 /// (valid id and a string text, owner and/or context; AUG-213: action-items-init may carry a positive finite recordingStartedAt), action-item-delete (valid id) and action-item-add (non-empty string text,
@@ -183,8 +182,6 @@ export function parseLiveControlFrame(text: string): LiveControlFrame | null {
     case 'pause':
     case 'resume':
       return { type: o.type };
-    case 'config':
-      return o.engine === 'groq' || o.engine === 'local' ? { type: 'config', engine: o.engine } : null;
     case 'attach-capture': {
       const captureId = typeof o.captureId === 'string' ? o.captureId.trim() : '';
       if (!captureId) return null;

@@ -30,16 +30,15 @@
 
 ## Core Concepts
 
-- Current live pipeline (verified in code): browser or server PCM → 4 s windows (1 s overlap, speech gate) → WebSocket `/api/live-transcribe` (server/src/services/liveTranscription.ts) → whisper-cli or Groq → filler filter → `send({type:'transcript', id, speaker, text})` at liveTranscription.ts:255-259.
-  - Immediately followed by `corrector?.add(id, text)` (LiveTextCorrector, AUG-164) and `actionExtractor?.addTranscript(id, speaker, text)` (LiveActionItemsExtractor, AUG-165).
-  - Corrections come back through the corrector callback (:195) and `noteCorrection`.
-  - Prefs are read once per connection by `liveGroqTextFeatures()` (:191).
+- Current live pipeline (verified in code): browser or server PCM → 4 s windows (1 s overlap, speech gate) → WebSocket `/api/live-transcribe` (server/src/services/liveTranscription.ts) → local whisper (whisper-server, whisper-cli as fallback, AUG-219) → filler filter → `send({type:'transcript', id, speaker, text})` in `processQueue`.
+  - Immediately followed by `actionExtractor?.addTranscript(id, speaker, text, startMs)` (LiveActionItemsExtractor, AUG-165) and `feed?.push(...)` (LiveFeed, AUG-199).
+  - Assistant and copilot preferences are read by `setupAssistant()` at action-items-init, and again on an assistant or copilot frame while that part is not attached.
   - Stores are keyed by `liveKey` (client UUID per recording, shared by reconnects and Start Live Text again) in liveActionItems.ts (registry with refcount, pending file, retarget on upload).
   - Live text itself is never persisted.
-- Subscription point (D1): a new `LiveFeed` per liveKey, pushed from the same three lines (transcript + correction).
-  - Ring buffer of lines {id, speaker, text, at, corrected?} capped at 20 minutes or 6,000 words.
+- Subscription point (D1): a new `LiveFeed` per liveKey, pushed for every sent transcript line.
+  - Ring buffer of lines {id, speaker, text, at} capped at 20 minutes or 6,000 words.
   - `subscribe(listener)` and `snapshot(windowMs)`.
-  - Both assistants consume it; the existing corrector/extractor are untouched.
+  - Both assistants consume it; the existing extractor is untouched.
 - Praxis access paths compared (D2):
   - A. Direct MCP Streamable HTTP from the August server: `POST http://127.0.0.1:7865/stream` with JSON-RPC (`initialize` → `mcp-session-id` header → `notifications/initialized` → `tools/call`).
     - Measured: initialize 0.20 s, `search_project_context` 0.15 s, `query_project_graph find` 0.09 s, `read_context_route tldr` 0.07 s, `health` answers "Claude CLI: available".
@@ -140,9 +139,9 @@
   - Section Active session (Claude): toggle → consent modal → `POST /api/assistant/enable {accept:true}` writes `aiSessionEnabled: true` + `aiConsent {acceptedAt, version}`; `/disable` deletes the consent; children Model `aiModel` (sonnet default | haiku | opus), Spending limit per meeting `aiSessionBudgetUsd` (free number field, `$` prefix, default 2, 0 = no limit → no `--max-budget-usd`, committed on blur / Enter), Transcript window `aiTranscriptWindowMin` (2 / 5 default / 10 / 15). Toggle disabled with "Needs Claude Code — see Status above." while Claude Code is unusable; a stale consent (version bump) shows OFF + a warn hint and re-asks.
   - Preferences: `aiCopilotModel`, `aiCopilotAlwaysBudgetUsd`, `aiModel`, `aiSessionBudgetUsd`, `aiTranscriptWindowMin` go through PATCH with `sanitizeAssistantPreferences()` (enum drop, budget: non-finite or negative dropped, rounded to cents, capped at 1000, 0 = no limit; window snapped to 2/5/10/15); `aiCopilotMode`, `aiCopilotConsent`, `aiCopilotAlwaysAck`, `aiSessionEnabled`, `aiConsent` are NOT in ALLOWED_KEYS and are written only by routes/assistant (a Claude mode must never exist without its consent record). `aiCopilotEnabled` and `aiCopilotExplain` (AUG-193 draft) do not exist.
   - Consent versions: `AI_SESSION_CONSENT_VERSION` and `AI_COPILOT_CONSENT_VERSION` (both 1); bumping one is the only way to re-ask existing users. `DELETE /api/preferences` drops every ai* key.
-  - Option B (rejected): one master "AI assistants" consent toggle with two children, like the Groq pattern of AUG-190 — rejected because Copilot v1 sends nothing outside and must not be gated behind an Anthropic consent.
+  - Option B (rejected): one master "AI assistants" consent toggle with two children, like the AUG-190 pattern of the former Groq features (removed in AUG-220) — rejected because Copilot v1 sends nothing outside and must not be gated behind an Anthropic consent.
   - All defaults off → no behavior change for existing users.
-- Consent text (modal "Active session (Claude)", final AUG-194, Groq-modal pattern with lettered lines; live window and limit values):
+- Consent text (modal "Active session (Claude)", final AUG-194, lettered lines; live window and limit values):
   - "A) When you ask a question during a live recording, the last N minutes of the transcript, the participant names you entered, the collected action items and your question are sent to Anthropic. Nothing is sent until you ask. B) It goes through Claude Code under your own Claude account, the same way as using Claude Code in a terminal. Claude may also read files in the project folder you pick for the meeting. C) Usage counts against your Claude plan — no API key is needed. The session stops at your spending limit of $N per meeting." (No limit: "You chose no spending limit, so usage is capped only by your plan.")
   - Hint: "You can turn this off at any time here. Meeting Copilot hints are covered by the mode you choose above, not by this consent." Buttons: Cancel / Agree and enable.
 - Privacy and cost (D8):
@@ -189,7 +188,7 @@
 - AUG-200 — Default-mode meeting socket (decided in AUG-200 Step 4):
   - Every recording gets a liveKey at start (before AUG-200 only Live recordings did), so manual / Assistant items of a Default recording reach the session on upload through the existing pending-file path, and End Meeting stops the assistant children by liveKey.
   - Transport: the same /api/live-transcribe endpoint and LiveTranscriptionClient (`startMeeting(liveKey, participants)`), not a new REST/SSE channel, so every assistant-* and action-item-* frame, the store refcount and the hub grace work unchanged. Why: a second channel would duplicate the frame protocol.
-  - A meeting-only connection never decodes audio, never attaches a server capture, never starts LiveTextCorrector or LiveActionItemsExtractor, never acquires a LiveFeed and never attaches the copilot; the action-items frame carries `enabled: false, manual: true` (panel hint "Live text is off, so action items are not collected automatically").
+  - A meeting-only connection never decodes audio, never attaches a server capture, never loads the live whisper model, never starts LiveActionItemsExtractor, never acquires a LiveFeed and never attaches the copilot; the action-items frame carries `enabled: false, offReason: 'manual'` (panel hint "Live text is off, so action items are not collected automatically").
   - Exactly one control socket per recording on the client (`controlClient()` = Live client ?? meeting client). Live and meeting sockets never coexist: two sockets on one hub would double every assistant-delta. Start Live Text stops the meeting socket first; Stop Live Text during a recording opens it again (so the columns also stay after Stop Live Text — a deliberate extension of "no Live client"). The server keeps items (store refcount / pending file) and tabs (60 s hub grace) across the swap.
   - Client flags: assistantStore `live` = a meeting socket is connected, `transcript` = Live Text feeds it; copilot frames, the CTX count and the COPILOT column/toggle/Ctrl+4 need `transcript`. A user chat entry remembers `transcript` and shows '+ last N min of the transcript' only when true.
   - Column layout reuses the Live key `august.liveColumns.v1.*` (task default; no separate Default-mode layout).
@@ -227,7 +226,7 @@
 
 ## Components
 
-- liveFeed (component, implemented AUG-199): server/src/services/liveFeed.ts — registry acquireLiveFeed / releaseLiveFeed / getLiveFeed (refcount per liveKey), ring buffer 20 min / 6,000 words, push / correct / subscribe / snapshot(windowMs) / around(); formatLine → `[Me] hh:mm:ss text` with elapsed time since the feed started; never persisted; acquired at action-items-init only when the Active session is on or a copilot mode is not off, never on a meeting-only socket (AUG-200); written by liveTranscription; read by assistantSession and augustMcp.
+- liveFeed (component, implemented AUG-199): server/src/services/liveFeed.ts — registry acquireLiveFeed / releaseLiveFeed / getLiveFeed (refcount per liveKey), ring buffer 20 min / 6,000 words, push / subscribe / snapshot(windowMs) / around(); formatLine → `[Me] hh:mm:ss text` with elapsed time since the feed started; never persisted; acquired at action-items-init only when the Active session is on or a copilot mode is not off, never on a meeting-only socket (AUG-200); written by liveTranscription; read by assistantSession and augustMcp.
 - praxisMcpClient (component, implemented AUG-197): server/src/services/praxisMcpClient.ts — Streamable HTTP JSON-RPC client for 127.0.0.1:7865/stream (lazy initialize + mcp-session-id, SSE or JSON bodies, one re-init on HTTP 400/404, PraxisDownError on network failure or timeout); singleton `praxisMcp`; used by copilotEngine and GET /api/assistant/copilot/route.
 - copilotGate (component, implemented AUG-197): server/src/services/copilotGate.ts — pure gateFire (g2), buildKeywords, buildLexicon (10 min cache per root), parseSearchResult / parseTaskResult / parseCopilotAnswer, COPILOT_PROMPT / ALWAYS_PROMPT and message builders, CopilotLimiter (20 s gap, 5 min per route/task, 12 Claude turns per rolling hour, route+line dedupe); unit-tested.
 - copilotEngine (component, implemented AUG-197): server/src/services/copilotEngine.ts — hub per liveKey (sockets, 60 s grace, meeting override, Always-on spend, Praxis health), engine per (liveKey, project) with an explain CopilotChild and an always child; exports attachCopilotSocket, stopCopilotLiveKey (End Meeting), stopAllCopilots, killAllCopilotsSync; depends on liveFeed, copilotGate, praxisMcpClient, claudeTransport, aiChildPool, claudeCli, assistantState, praxisIntegration.
@@ -266,7 +265,7 @@
 
 - Every Claude Code child August spawns (probe, session, copilot) uses buildClaudeEnv(), so billing stays on the user's Claude login (AUG-198).
 - Both features are off by default; with both off no new process, no MCP connection and no new WebSocket frame exists.
-- The existing live pipeline, LiveTextCorrector, LiveActionItemsExtractor and Send to Praxis are not changed in behavior; LiveFeed is an additive tap.
+- The existing live pipeline, LiveActionItemsExtractor and Send to Praxis are not changed in behavior; LiveFeed is an additive tap.
 - Copilot v1 never sends transcript text off the machine; Praxis is loopback-only.
 - Transcript text reaches Anthropic only in these cases:
   - inside an Active session question turn, while `aiConsent` is present;
@@ -285,7 +284,7 @@
 - Research phase (AUG-193..196) is closed; implementation: AUG-198 (Settings), AUG-199 (Active session, columns, compact windows), AUG-197 (copilot engine, hints, compact Copilot window).
 - Windows x64 and macOS arm64/x64 both mandatory; platform code under `process.platform` guards; `path.join` only.
 - UI: 0 border-radius, terminal font in panels, green = primary, yellow = pause/high, red = stop/danger only.
-- Never a paid Groq tier; Claude usage is billed to the user's own Claude account and capped by `--max-budget-usd`.
+- Claude usage is billed to the user's own Claude account and capped by `--max-budget-usd`.
 
 ## Open questions
 
@@ -295,20 +294,16 @@
 
 ## Key Files
 
-- server/src/services/liveTranscription.ts — subscription point (:255-259, :191, :195).
+- server/src/services/liveTranscription.ts — subscription point (`processQueue`, `setupAssistant`).
 - server/src/services/liveActionItems.ts — store, registry, normalizeForCompare, actionTextSimilarity, ACTION_MERGE_MIN_SIMILARITY.
-- server/src/services/liveTextCorrection.ts — per-connection consumer pattern.
-- server/src/services/groqText.ts — consent gate pattern `groqTextState`, `liveGroqTextFeatures`.
-- server/src/routes/groqText.ts — enable/disable with consent.
 - server/src/services/llmServer.ts — child process lifecycle, idle stop, pid file.
 - server/src/services/praxisIntegration.ts + server/src/routes/praxis.ts — direct task creation, browse dialog.
 - server/src/services/preferencesStore.ts + server/src/routes/preferences.ts — ALLOWED_KEYS, sanitizers.
-- client/src/components/SettingsModal.tsx — tab strip (six tabs incl. `assistants`), Groq section.
+- client/src/components/SettingsModal.tsx — tab strip (six tabs incl. `assistants`).
 - server/src/services/claudeCli.ts — Claude Code resolver, probe, cache, child env (AUG-198).
 - server/src/services/assistantState.ts — consent versions, assistant route rules, Praxis health probe (AUG-198).
 - server/src/routes/assistant.ts — /api/assistant status / copilot-mode / enable / disable (AUG-198).
 - client/src/components/AiAssistantsTab.tsx — Settings → AI assistants tab and its two modals (AUG-198).
-- client/src/components/GroqTextConsentModal.tsx — consent modal pattern.
 - client/src/components/ActionItemsPanel.tsx — action items column.
 - client/src/components/LiveTranscriptPanel.tsx — live transcript view.
 - electron/src/main.ts — `ensureToolPaths` (darwin: /opt/homebrew/bin, /usr/local/bin, ~/.local/bin since AUG-198).

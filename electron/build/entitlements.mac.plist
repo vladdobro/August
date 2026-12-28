@@ -12,7 +12,7 @@
     <!-- Microphone recording -->
     <key>com.apple.security.device.audio-input</key>
     <true/>
-    <!-- Model download, Groq (opt-in), update feed -->
+    <!-- Model download, update feed -->
     <key>com.apple.security.network.client</key>
     <true/>
     <key>com.apple.security.files.user-selected.read-write</key>

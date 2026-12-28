@@ -1,0 +1,19 @@
+{
+  "id": "AUG-219-8zep6u",
+  "assignee": "jarvis.json",
+  "priority": "high",
+  "status": "to_review",
+  "title": "[AUG-219] Keep the local whisper model loaded between Live chunks so local transcription keeps up with speech",
+  "why_we_need_this": "Groq is being removed from the product (decision of 2026-12-28), so local whisper becomes the only Live engine and has to keep up with speech by itself. Today it does not: every ~4 s chunk starts a new whisper-cli process that loads the 834 MB model again.\n\nMeasured on 2026-12-28 on the user's PC (RTX 4060, CUDA, large-v3-turbo-q8_0): 4.2–9.6 s per 4 s chunk, and one run exceeded the 20 s timeout. In the two runs with timings, model loading took 3.0–3.3 s, while encoding and decoding together took about 1 s. Removing the reload should make local Live faster than speech.",
+  "acceptance_criteria": "- [ ] During a Live session on the local engine the model is loaded once, not once per chunk\n- [ ] On the user's PC (RTX 4060, CUDA), after warm-up, 20 consecutive 4 s chunks each finish in under 2 s when no other transcription is running\n- [ ] A 5-minute two-speaker Live session on the local engine drops no chunks from the queue\n- [ ] The model is released from GPU memory after Live ends, no later than a defined idle timeout, and no whisper process remains after August quits\n- [ ] If the loaded-model process crashes or cannot start, Live falls back to the current whisper-cli path without stopping, and the reason is logged\n- [ ] Works on Windows (CUDA and CPU builds) and macOS (Metal); any platform that was not run is named in the report\n- [ ] Existing server tests and the type check pass",
+  "important_constraints": "- Order: 2/3. Depends on: AUG-218-zhytrj (same chunk loop; its failure logging is needed here). Blocks: AUG-220-h0wb0b (Groq removal).\n- Post-meeting (batch) transcription keeps using the current whisper-cli path.\n- Check first whether the bundled whisper.cpp builds include a server binary on each platform: Windows uses a prebuilt zip, macOS builds from source with cmake. If a new binary has to ship, report the installer size change.\n- Keep the Windows 8.3 short-path handling (`toSafePath`): the user's account name is Cyrillic and whisper-cli crashes on non-ASCII paths.\n- GPU memory is shared with llama-server; 4.3 of 8 GB was in use during the measurements. Also measure chunk time while the previous meeting is still being processed, and report it.\n- Any local server must listen on 127.0.0.1 only.\n- Keep the VAD and decoding settings the same as today so the text quality does not change.\n- Do not add new tests unless the user asks.",
+  "labels": [
+    "performance",
+    "live-transcription",
+    "route:code"
+  ],
+  "on_hold_reason": "",
+  "contextRouterIncluded": true,
+  "created_at": 1798464219007,
+  "column_entered_at": 1798475851832
+}

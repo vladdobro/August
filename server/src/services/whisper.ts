@@ -443,7 +443,7 @@ export interface RunWhisperOptions {
 
 let vadMissingLogged = false;
 /// VAD needs the Silero model that `npm run setup` bundles; without it whisper-cli decodes everything (slower, same output).
-async function vadModelAvailable(): Promise<boolean> {
+export async function vadModelAvailable(): Promise<boolean> {
   if (await fileExists(config.whisperVadModelPath)) return true;
   if (!vadMissingLogged) {
     vadMissingLogged = true;

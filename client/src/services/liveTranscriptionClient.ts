@@ -11,11 +11,10 @@
 // AUG-200: startMeeting() opens a control-only socket (meetingOnly action-items-init, no audio) for a recording without Live Text.
 // AUG-165: start() also receives a liveKey (UUID per recording) and the participant names; an action-items-init frame joins the server-side action-items store, action-items frames come back, and edits/deletes/participant names go out as control frames. AUG-213: the init frame carries recordingStartedAt, the same base as muteIntervals.
 
-import type { ActionItem, AiModel, AssistantServerFrame, CopilotMode, CopilotServerFrame, Participants } from '../types';
+import type { ActionItem, ActionItemsOffReason, AiModel, AssistantServerFrame, CopilotMode, CopilotServerFrame, Participants } from '../types';
 
 export type Speaker = 'Me' | 'Them';
 export type LiveStatus = 'connecting' | 'listening' | 'paused' | 'interrupted' | 'stopped';
-export type LiveEngine = 'local' | 'groq';
 
 const CHUNK_DURATION_SEC = 4.0;
 const OVERLAP_DURATION_SEC = 1.0;
@@ -32,15 +31,13 @@ const PROCESSOR_BUFFER_SIZE = 4096;
 
 export interface LiveActionItemsState {
   enabled: boolean;
-  groqText: boolean; // AUG-190: Online text (Groq) consent gate is active
-  manual: boolean; // AUG-200: meeting-only socket, items are not collected automatically
+  offReason: ActionItemsOffReason | null; // AUG-220: why items are not collected automatically
   participants: Participants;
   items: ActionItem[];
 }
 
 interface LiveTranscriptionCallbacks {
   onTranscript: (speaker: Speaker, text: string, id?: string) => void;
-  onCorrection?: (id: string, text: string) => void;
   onActionItems?: (state: LiveActionItemsState) => void;
   onAssistant?: (frame: AssistantServerFrame) => void;
   onCopilot?: (frame: CopilotServerFrame) => void; // AUG-197
@@ -48,6 +45,7 @@ interface LiveTranscriptionCallbacks {
   onStatusChange: (status: LiveStatus) => void;
   onError: (message: string) => void;
   onWarning: (message: string) => void;
+  onHealth?: (failing: boolean) => void; // AUG-218: live chunks started / stopped failing
   onMicUnavailable: () => void;
 }
 
@@ -162,7 +160,6 @@ export class LiveTranscriptionClient {
   private paused = false;
   private stopped = false;
   private language = 'auto';
-  private engine: LiveEngine = 'local';
   private captureId: string | null = null;
   private liveKey: string | null = null;
   private participants: Participants | null = null;
@@ -177,13 +174,12 @@ export class LiveTranscriptionClient {
   /// AUG-200: control-only socket for a recording without Live Text: joins the action-items store and the meeting assistant, sends no audio.
   startMeeting(liveKey: string, participants: Participants | null, recordingStartedAt: number | null = null): void {
     this.meetingOnly = true;
-    this.start(null, null, 'auto', 'local', null, liveKey, participants, recordingStartedAt);
+    this.start(null, null, 'auto', null, liveKey, participants, recordingStartedAt);
   }
 
-  start(micStream: MediaStream | null, systemStream: MediaStream | null, language: string, engine: LiveEngine = 'local', captureId: string | null = null, liveKey: string | null = null, participants: Participants | null = null, recordingStartedAt: number | null = null): void {
+  start(micStream: MediaStream | null, systemStream: MediaStream | null, language: string, captureId: string | null = null, liveKey: string | null = null, participants: Participants | null = null, recordingStartedAt: number | null = null): void {
     this.recordingStartedAt = recordingStartedAt;
     this.language = language;
-    this.engine = engine;
     this.captureId = captureId;
     this.liveKey = liveKey;
     this.participants = participants;
@@ -205,9 +201,6 @@ export class LiveTranscriptionClient {
         this.callbacks.onSocketOpen?.();
         return;
       }
-      if (this.engine !== 'local') {
-        ws.send(JSON.stringify({ type: 'config', engine: this.engine }));
-      }
       if (this.captureId) {
         ws.send(JSON.stringify({ type: 'attach-capture', captureId: this.captureId, language: this.language }));
       }
@@ -225,13 +218,10 @@ export class LiveTranscriptionClient {
         const msg = JSON.parse(event.data);
         if (msg.type === 'transcript' && typeof msg.text === 'string') {
           this.callbacks.onTranscript(msg.speaker === 'Me' ? 'Me' : 'Them', msg.text, typeof msg.id === 'string' ? msg.id : undefined);
-        } else if (msg.type === 'correction' && typeof msg.id === 'string' && typeof msg.text === 'string') {
-          this.callbacks.onCorrection?.(msg.id, msg.text);
         } else if (msg.type === 'action-items' && Array.isArray(msg.items)) {
           this.callbacks.onActionItems?.({
             enabled: msg.enabled === true,
-            groqText: msg.groqText === true,
-            manual: msg.manual === true,
+            offReason: msg.offReason === 'manual' || msg.offReason === 'model-off' || msg.offReason === 'model-missing' ? msg.offReason : null,
             participants: { me: String(msg.participants?.me ?? ''), them: String(msg.participants?.them ?? '') },
             items: msg.items,
           });
@@ -244,6 +234,8 @@ export class LiveTranscriptionClient {
           this.callbacks.onStatusChange('interrupted');
         } else if (msg.type === 'warning') {
           this.callbacks.onWarning(msg.message || 'Warning');
+        } else if (msg.type === 'live-health') {
+          this.callbacks.onHealth?.(msg.failing === true);
         }
       } catch {
         // ignore malformed message

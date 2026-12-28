@@ -9,6 +9,8 @@ You have been triggered to update the project's documentation because a recent t
 
 Your goal is to ensure the `project-context/` documentation and `context-router.md` accurately reflect the *current* behavioral rules and important technical knowledge of the system.
 
+This skill serves context tasks only (context route: the task's change lands in `project-context/`). Code task (no change in project-context/): this step does not apply; stop. A code task keeps its knowledge in why-comments next to the code and never calls `update_project_context`.
+
 Follow these steps strictly. The `update_project_context` response already carries the Step 1 scope rule and STOP gate; when you arrive from it, continue at Step 2 with the scope you defined.
 
 ## Roles
@@ -37,6 +39,8 @@ Do not call the Agent or Workflow tool in this step. You already hold the diff, 
 Fast path: when at most 2 routes are affected and no route is created, removed or moved, you edit the READMEs yourself in Step 3 and spawn no writer. Why: the plan is already final text, so a writer would only paste it while adding spawn and handoff cost. Otherwise use writers.
 
 Superseded-lines rule (both paths): before adding a fact, find every existing line in the route that states an older or conflicting version of it (search the route for the entity, field, value or behavior). Each such line is rewritten or removed in the same edit. Appending a new fact next to the old one leaves two versions; Yeast found six contradicting lines in one route after append-only writers (YST-149).
+
+Content rules (both paths): project files are the source of truth for WHAT exists, project-context for WHY and under WHAT RULES; never restate what the files show, and reference a fact documented in another route with `See: route-name`. Document only observable facts and mark inferences as "inferred from [source]". When context contradicts the code, mark it `[CONFLICT  -  verify before use]` with both versions instead of resolving it silently. Split a route README past ~1000 lines into child routes.
 
 Context gaps input: the `update_project_context` response may end with a `CONTEXT GAPS` list — queries for which agents found nothing (empty search, missing route or section, unknown graph entity), recorded locally in `.praxis/analytics/context_gaps.jsonl`. When a listed gap falls inside this task's diff, make the planned route edit answer it (use the gap's own words in the TL;DR or an `Also known as` bullet so the next search hits) and mention the gap in the slice; afterwards resolve it in Settings > Knowledge graph > Context gaps. Gaps outside the diff are not scope for this task.
 
@@ -70,7 +74,7 @@ Otherwise spawn one Sonnet writer per affected route, all in a single message so
 
 Writer rules (include them in every writer prompt):
 - Edit only the target README named in the slice; re-read the file right before editing and make targeted edits.
-- Read only FORMAT.md, the target README and, when given, the plan file; do not call `search_project_context`, `read_context_route`, `query_project_graph` or any other search tool, and do not read source code or other routes.
+- Read only FORMAT.md, the target README and, when given, the plan file; do not call `search_project_context`, `read_context_route`, `query_code_graph` or any other search tool, and do not read source code or other routes.
 - Make no structural decisions: no new routes, splits, moves or Child Routes edits.
 - Apply every superseded-line change in the slice. If a named old line is not in the file, or the slice is ambiguous or contradicts the file, stop and return the question to the main agent instead of guessing.
 - Report back the lines added, changed and pruned.

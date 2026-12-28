@@ -1,11 +1,11 @@
 ---
 name: context-dream
-description: Manually invoked consolidation pass over the whole project-context/ knowledge base. Promotes lessons learned, builds per-domain decision logs, maps POS-id hotspots, merges duplicates into one owner route, normalizes drifting terminology, and prunes noise. Use only when the user explicitly asks to run context-dream (or "dream" / consolidate project-context); never trigger it automatically or from Step 6.
+description: Manually invoked consolidation pass over the whole project-context/ knowledge base. Promotes lessons learned, builds per-domain decision logs, maps POS-id hotspots, merges duplicates into one owner route, normalizes drifting terminology, and prunes noise. Use only when the user explicitly asks to run context-dream (or "dream" / consolidate project-context); never trigger it automatically or from the context-update step.
 ---
 
 # CONTEXT DREAM SKILL
 
-Step 6 (`update_project_context`) appends what one task changed; nothing ever reviews the knowledge base as a whole. This skill does that review. It re-reads every route, promotes durable knowledge into predictable sections, removes what no longer earns its place, and leaves agents with shorter, more accurate, more actionable context.
+The context-update step (`update_project_context`, context route) appends what one task changed; nothing ever reviews the knowledge base as a whole. This skill does that review. It re-reads every route, promotes durable knowledge into predictable sections, removes what no longer earns its place, and leaves agents with shorter, more accurate, more actionable context.
 
 You edit `project-context/` directly. The user reviews the result via `git diff`, so every change must be justifiable from the diff plus your report.
 

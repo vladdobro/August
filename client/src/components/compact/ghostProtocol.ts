@@ -1,4 +1,4 @@
-import type { ActionItem, Participants } from '../../types';
+import type { ActionItemsOffReason, ActionItem, Participants } from '../../types';
 import type { LiveLine, LiveStatus } from '../LiveTranscriptPanel';
 
 /// BroadcastChannel shared by the main window (CompactLayer) and the ghost window (GhostApp).
@@ -19,12 +19,13 @@ export interface GhostState {
   lineCount: number;
   showCount: boolean;
   liveStatus: LiveStatus | null;
+  liveTextFailing: boolean; // AUG-218
   captureLost: boolean;
   elapsedSeconds: number;
   actionItems: ActionItem[]; // AUG-165
   participants: Participants;
   actionEnabled: boolean | null;
-  actionOffReason: 'groq' | 'items' | 'manual' | null;
+  actionOffReason: ActionItemsOffReason | null;
   meeting: boolean; // AUG-200
   micMuted: boolean; // AUG-181
   mutedHint: boolean; // AUG-181
@@ -52,10 +53,10 @@ export type GhostMessage =
   | { type: 'action'; action: GhostAction };
 
 /// Short status tag shared by every widget. Never exposes engine or audio internals.
-export function statusTag(liveStatus: LiveStatus | null, live: boolean): { label: string; tone: 'ok' | 'pause' | 'error' | 'idle' } {
+export function statusTag(liveStatus: LiveStatus | null, live: boolean, failing = false): { label: string; tone: 'ok' | 'pause' | 'error' | 'idle' } {
   if (!live || liveStatus === null) return { label: 'STOPPED', tone: 'idle' };
   switch (liveStatus) {
-    case 'listening': return { label: 'LISTENING', tone: 'ok' };
+    case 'listening': return failing ? { label: 'TEXT GAPS', tone: 'pause' } : { label: 'LISTENING', tone: 'ok' };
     case 'connecting': return { label: 'CONNECTING', tone: 'idle' };
     case 'paused': return { label: 'PAUSED', tone: 'pause' };
     case 'interrupted': return { label: 'INTERRUPTED', tone: 'error' };

@@ -3819,13 +3819,8 @@ body {
   }
 
   button:hover:not(:disabled):not(.sidebar-menu-item),
-  .mode-ring-arc:hover:not(.mode-ring-arc--local):not(.mode-ring-arc--groq) {
+  .mode-ring-arc:hover {
     animation: none;
-  }
-
-  .mode-ring-arc--local:hover,
-  .mode-ring-arc--groq:hover {
-    animation-play-state: running, paused;
   }
 
   .circuit-audio-bar {
@@ -3903,7 +3898,7 @@ body {
     animation: none;
   }
 
-  .groq-setup-backdrop {
+  .consent-modal-backdrop {
     animation: none;
   }
 
@@ -3912,13 +3907,6 @@ body {
   }
 
   .praxis-saved { transition: none; }
-
-  .mode-ring-arc--local,
-  .mode-ring-arc--groq,
-  .mode-ring-label--local,
-  .mode-ring-label--groq {
-    animation: none;
-  }
 }
 
 /* ---------------------------------------------------------------------- */
@@ -4003,97 +3991,8 @@ body {
   fill: #d4a028;
 }
 
-.mode-ring-arc--groq {
-  stroke: #e04040;
-  stroke-width: 14;
-  filter: drop-shadow(0 0 8px rgba(224, 64, 64, 0.3));
-  animation:
-    engine-arc-appear 0.3s ease-out 0.3s backwards,
-    arc-target-pulse 1.2s ease-in-out infinite paused;
-}
-
-.mode-ring-arc--groq:hover {
-  stroke-width: 18;
-  filter: drop-shadow(0 0 16px rgba(224, 64, 64, 0.5));
-  animation-play-state: running, running;
-}
-
-.mode-ring-label--groq {
-  fill: #e04040;
-  animation: engine-label-appear 0.25s ease-out backwards;
-  animation-delay: 0.35s;
-}
-
-.mode-ring-label--dim {
-  opacity: 0.45;
-}
-
-.mode-ring-arc--needs-setup {
-  opacity: 0.3;
-}
-
-.mode-ring-sublabel {
-  font-size: 6.5px;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  fill: #e04040;
-  opacity: 0.55;
-  font-family: inherit;
-  animation: engine-label-appear 0.25s ease-out backwards;
-  animation-delay: 0.4s;
-}
-
-.mode-ring-arc--dimmed {
-  opacity: 0.15 !important;
-  pointer-events: none;
-  cursor: default;
-}
-
-.mode-ring-label--dimmed {
-  opacity: 0.15;
-}
-
-.mode-ring-arc--active {
-  opacity: 1;
-  pointer-events: none;
-  cursor: default;
-}
-
-@keyframes engine-arc-appear {
-  from {
-    opacity: 0;
-    stroke-width: 2;
-  }
-}
-
-@keyframes engine-label-appear {
-  from { opacity: 0; }
-}
-
-.mode-ring-arc--local {
-  stroke: var(--accent);
-  stroke-width: 14;
-  filter: drop-shadow(0 0 8px var(--accent-glow));
-  animation:
-    engine-arc-appear 0.3s ease-out 0.15s backwards,
-    arc-target-pulse 1.2s ease-in-out infinite paused;
-}
-
-.mode-ring-arc--local:hover {
-  stroke-width: 18;
-  filter: drop-shadow(0 0 16px var(--accent-glow));
-  animation-play-state: running, running;
-}
-
-.mode-ring-label--local {
-  fill: var(--accent);
-  animation: engine-label-appear 0.25s ease-out backwards;
-  animation-delay: 0.2s;
-}
-
-
-/* Groq setup guide card */
-.groq-setup-backdrop {
+/* Consent and confirmation dialog card */
+.consent-modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 50;
@@ -4105,7 +4004,7 @@ body {
   animation: modePickerFadeIn 0.12s ease-out;
 }
 
-.groq-setup-card {
+.consent-modal-card {
   width: min(440px, 100%);
   background: var(--card-bg);
   border: 1px solid var(--card-border);
@@ -4117,7 +4016,7 @@ body {
   position: relative;
 }
 
-.groq-setup-header {
+.consent-modal-header {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4127,11 +4026,11 @@ body {
   color: var(--accent);
 }
 
-.groq-setup-icon {
+.consent-modal-icon {
   font-size: 18px;
 }
 
-.groq-setup-steps {
+.consent-modal-steps {
   margin: 0 0 12px 0;
   padding-left: 20px;
   font-size: 13px;
@@ -4139,88 +4038,29 @@ body {
   color: var(--text-primary);
 }
 
-.groq-setup-steps li {
+.consent-modal-steps li {
   margin-bottom: 4px;
 }
 
-.groq-setup-link {
-  color: var(--accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.groq-setup-code {
-  background: rgba(0, 0, 0, 0.06);
-  padding: 1px 5px;
-  font-family: var(--font-terminal);
-  font-size: 12px;
-  border-radius: 0;
-}
-
-.groq-setup-pre {
-  background: rgba(0, 0, 0, 0.06);
-  padding: 6px 10px;
-  margin: 6px 0 0 0;
-  font-family: var(--font-terminal);
-  font-size: 11.5px;
-  line-height: 1.5;
-  overflow-x: auto;
-  border-radius: 0;
-  color: var(--text, #1a1a1a);
-}
-
-.groq-setup-input-row {
-  margin-bottom: 10px;
-}
-
-.groq-setup-input {
-  width: 100%;
-  padding: 9px 12px;
-  font-family: var(--font-terminal);
-  font-size: 13px;
-  border: 1px solid var(--border-color);
-  border-radius: 0;
-  background: var(--card-bg);
-  color: var(--text-primary);
-  box-sizing: border-box;
-  outline: none;
-}
-
-.groq-setup-input:focus {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px var(--accent-light);
-}
-
-.groq-setup-input::placeholder {
-  opacity: 0.35;
-}
-
-.groq-setup-error {
+.consent-modal-error {
   font-size: 12px;
   color: var(--status-failed);
   margin-bottom: 8px;
 }
 
-.groq-setup-note {
-  font-size: 11px;
-  color: var(--text-secondary);
-  margin-bottom: 16px;
-  letter-spacing: 0.03em;
-}
-
-.groq-setup-hint {
+.consent-modal-hint {
   font-size: 12px;
   color: var(--text-secondary);
   margin: 0 0 14px;
   letter-spacing: 0.02em;
 }
 
-.groq-setup-actions {
+.consent-modal-actions {
   display: flex;
   gap: 8px;
 }
 
-.groq-setup-btn {
+.consent-modal-btn {
   flex: 1;
   padding: 8px 14px;
   font-size: 13px;
@@ -4237,20 +4077,20 @@ body {
   transition: background 180ms ease, color 180ms ease, border-color 180ms ease, transform 180ms ease;
 }
 
-.groq-setup-btn:hover {
+.consent-modal-btn:hover {
   border-color: var(--accent);
   color: var(--accent);
   transform: translateY(-1px);
 }
 
-.groq-setup-btn--primary {
+.consent-modal-btn--primary {
   background: var(--accent);
   border-color: var(--accent);
   color: #e0e8e3;
   box-shadow: 0 6px 16px var(--accent-glow);
 }
 
-.groq-setup-btn--primary:hover {
+.consent-modal-btn--primary:hover {
   background: var(--accent-hover);
   border-color: var(--accent-hover);
   transform: translateY(-1px);
@@ -5321,48 +5161,6 @@ body {
   color: var(--sidebar-text);
 }
 
-/* AUG-164: a live chunk fixed by online text correction stays in the status yellow; hover shows the original
-   (title). On arrival the underline flashes for ~2 s so the change is noticed. */
-.live-line-part--corrected {
-  position: relative;
-  color: var(--status-uploading);
-  cursor: help;
-  text-decoration: underline dotted var(--status-uploading);
-  text-underline-offset: 3px;
-  animation: live-line-corrected 2s ease-out;
-}
-
-/* Own tooltip instead of title: Electron shows native titles late or not at all. Below the text so the top line is not clipped. */
-.live-line-part--corrected[data-original]:hover::after {
-  content: 'Original: ' attr(data-original);
-  position: absolute;
-  left: 0;
-  top: calc(100% + 4px);
-  z-index: 5;
-  width: max-content;
-  max-width: min(480px, 80vw);
-  padding: 6px 10px;
-  background: var(--card-bg);
-  border: 1px solid var(--status-uploading);
-  border-radius: 0;
-  box-shadow: var(--card-shadow);
-  color: var(--text-primary);
-  font-size: 13px;
-  line-height: 1.4;
-  white-space: normal;
-  text-decoration: none;
-  pointer-events: none;
-}
-
-@keyframes live-line-corrected {
-  0%, 60% {
-    box-shadow: inset 0 -2px 0 var(--status-uploading);
-  }
-  100% {
-    box-shadow: inset 0 -2px 0 transparent;
-  }
-}
-
 .live-panel-jump {
   position: absolute;
   bottom: 72px;
@@ -5518,46 +5316,6 @@ body {
 
 :root[data-theme='dark'] .mode-ring-label--live {
   fill: #f0c040;
-}
-
-:root[data-theme='dark'] .mode-ring-arc--local {
-  stroke: #00c876;
-  filter: drop-shadow(0 0 12px rgba(0, 200, 118, 0.4));
-}
-
-:root[data-theme='dark'] .mode-ring-arc--local:hover {
-  filter: drop-shadow(0 0 20px rgba(0, 200, 118, 0.55));
-}
-
-:root[data-theme='dark'] .mode-ring-label--local {
-  fill: #00c876;
-}
-
-:root[data-theme='dark'] .mode-ring-arc--groq {
-  stroke: #e04040;
-  filter: drop-shadow(0 0 12px rgba(224, 64, 64, 0.4));
-}
-
-:root[data-theme='dark'] .mode-ring-arc--groq:hover {
-  filter: drop-shadow(0 0 20px rgba(224, 64, 64, 0.55));
-}
-
-:root[data-theme='dark'] .mode-ring-label--groq {
-  fill: #e04040;
-}
-
-:root[data-theme='dark'] .mode-ring-sublabel {
-  fill: #e04040;
-}
-
-
-:root[data-theme='dark'] .groq-setup-input {
-  background: rgba(10, 17, 13, 0.8);
-  border-color: rgba(0, 200, 118, 0.3);
-}
-
-:root[data-theme='dark'] .groq-setup-input:focus {
-  border-color: var(--accent);
 }
 
 :root[data-theme='dark'] .lang-ring-arc--ru {
@@ -6939,7 +6697,7 @@ body {
   outline-offset: 2px;
 }
 
-.groq-setup-btn:focus-visible {
+.consent-modal-btn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -6980,13 +6738,8 @@ body {
   50% { filter: brightness(1.22); }
 }
 
-@keyframes arc-target-pulse {
-  0%, 100% { opacity: 0.7; }
-  50% { opacity: 1; }
-}
-
 button:hover:not(:disabled):not(.sidebar-menu-item):not(.export-menu-item):not(.retranscribe-menu-item):not(.settings-dropdown-item),
-.mode-ring-arc:hover:not(.mode-ring-arc--local):not(.mode-ring-arc--groq) {
+.mode-ring-arc:hover {
   animation: btn-target-pulse 1.2s ease-in-out infinite;
 }
 
@@ -7111,7 +6864,7 @@ button:hover:not(:disabled):not(.sidebar-menu-item):not(.export-menu-item):not(.
   color: #d4a028;
 }
 
-/* AUG-190: child options under Online text (Groq) */
+/* Child options under a parent toggle */
 .settings-child {
   margin-left: 4px;
   padding-left: 14px;
@@ -7300,7 +7053,7 @@ button:hover:not(:disabled):not(.sidebar-menu-item):not(.export-menu-item):not(.
 .settings-confirm-check input { width: 16px; height: 16px; margin: 1px 0 0; accent-color: var(--status-failed); flex: none; }
 .settings-confirm-btn--danger, .settings-confirm-btn--danger:hover { background: var(--status-failed); border-color: var(--status-failed); color: #e0e8e3; box-shadow: none; }
 .settings-confirm-btn--danger:disabled { opacity: .4; cursor: not-allowed; transform: none; }
-.groq-setup-steps--lettered { list-style: none; padding-left: 0; }
+.consent-modal-steps--lettered { list-style: none; padding-left: 0; }
 .settings-input:disabled { opacity: 0.45; cursor: not-allowed; }
 .settings-money { display: flex; align-items: center; gap: 6px; font-family: var(--font-terminal); font-size: 12px; color: var(--text-secondary); }
 .settings-money .settings-input { min-width: 0; width: 96px; text-align: right; -moz-appearance: textfield; }

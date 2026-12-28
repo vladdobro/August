@@ -26,6 +26,7 @@ server/data/tools/
 server/data/llm/
 server/data/llm-location.json
 server/data/llama-server.pid
+server/data/whisper-server-*.pid
 
 # Legacy pre-AUG-109 preferences location; migrated to server/data/ on server start
 server/src/data/user-preferences.json
@@ -64,4 +65,5 @@ Thumbs.db
 
 # Local installed copy of the packaged app (manual install for testing)
 installed/
+.praxis/graph.state.json
 .praxis/graph.json

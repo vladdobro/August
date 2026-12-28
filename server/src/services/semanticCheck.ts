@@ -3,8 +3,7 @@ import { computeConfidence, type ConfidenceInput, type ConfidenceResult } from '
 import type { LlmClient } from './llmClient.js';
 import { llmInstallState, readLlmSettings } from './llmInstaller.js';
 import { LlmUnavailableError, withLocalLlm } from './llmServer.js';
-import { createGroqTextClient, GROQ_TEXT_MODEL, groqTextState } from './groqText.js';
-import { readPreferences, type PreferencesRecord } from './preferencesStore.js';
+import { readPreferences } from './preferencesStore.js';
 import { tokenizeWords } from './textStats.js';
 import { withBatchSlot } from './whisper.js';
 
@@ -42,20 +41,6 @@ async function localModelReady(): Promise<boolean> {
     return false;
   }
 }
-
-export type CorrectionEngine = 'local' | 'groq';
-
-/// AUG-164: who fixes flagged lines. The local model needs llmCorrections; Groq needs Online text correction with a valid
-/// consent. Both on → prefs.batchCorrectionEngine ('local' by default); otherwise whichever is on; neither → null.
-export function resolveCorrectionEngine(prefs: PreferencesRecord, localReady: boolean): CorrectionEngine | null {
-  const local = localReady && prefs.llmCorrections === true;
-  const groq = groqTextState(prefs).enabled;
-  if (local && groq) return prefs.batchCorrectionEngine === 'groq' ? 'groq' : 'local';
-  return local ? 'local' : groq ? 'groq' : null;
-}
-
-/// Model id recorded in transcript.corrected.json when Groq produced the suggestions.
-export const GROQ_CORRECTION_MODEL = `groq/${GROQ_TEXT_MODEL}`;
 
 /// JSON string escapes are valid GBNF; control characters are flattened to spaces first.
 export function gbnfLiteral(s: string): string {
@@ -216,16 +201,6 @@ Rules:
 - No quotes, no date, no speaker labels, no full stop at the end, no explanations.
 - Reply with the title only, on a single line.`;
 
-export type TitleEngine = 'local' | 'groq';
-
-/// Who suggests the title. Unlike corrections, the local model only has to be downloaded and switched on (llmCorrections
-/// is not needed); Groq needs Online text with a valid consent. Both on → prefs.batchCorrectionEngine; neither → null.
-export function resolveTitleEngine(prefs: PreferencesRecord, localReady: boolean): TitleEngine | null {
-  const groq = groqTextState(prefs).enabled;
-  if (localReady && groq) return prefs.batchCorrectionEngine === 'groq' ? 'groq' : 'local';
-  return localReady ? 'local' : groq ? 'groq' : null;
-}
-
 /// One line of TITLE.minChars..maxChars characters with surrounding quotes stripped; anything else is rejected.
 export function acceptTitle(raw: string): string | null {
   let text = raw.trim().replace(/^(?:Title|Name)\s*:\s*/i, '').trim();
@@ -344,18 +319,10 @@ export interface SemanticPassInput {
 export interface SemanticPassResult {
   confidence: ConfidenceResult;
   corrections: CorrectionItem[] | null;
-  /// Model that produced the corrections (local model id, or GROQ_CORRECTION_MODEL); for the local pass also when only scoring ran; null when nothing ran.
+  /// Local model id when the pass ran (also when only scoring ran); null when nothing ran.
   model: string | null;
   /// AUG-210: accepted title suggestion, or null (not requested, no text model, failed, timed out or unusable).
   suggestedTitle: string | null;
-}
-
-/// AUG-164: same targets, prompt and acceptSuggestion guard as the local path, on Groq's free tier. Never throws: a
-/// skipped request (limit, 429, network) only drops that line.
-async function suggestGroqCorrections(input: SemanticPassInput, confidence: ConfidenceResult): Promise<CorrectionItem[]> {
-  const targets = buildCorrectionTargets(input.tracks, input.utterances, confidence.detail.semantic?.segments ?? []);
-  if (targets.length === 0) return [];
-  return suggestCorrections(createGroqTextClient({ waitForBudgetMs: 60_000 }), targets, input.isCancelled);
 }
 
 /// AUG-210. Never throws and never takes longer than TITLE.timeoutMs: a failed, slow or unusable reply is dropped with a
@@ -401,48 +368,30 @@ export async function runSemanticPass(input: SemanticPassInput): Promise<Semanti
     language: input.language,
   };
   const localReady = await localModelReady();
-  const prefs = await readPreferences();
-  const engine = resolveCorrectionEngine(prefs, localReady);
-  // AUG-210: the title is asked for first, so the naming pop-up can offer it while the rest of the pass runs.
-  const titleEngine = input.title ? resolveTitleEngine(prefs, localReady) : null;
-  let suggestedTitle: string | null = null;
-  const suggestGroqTitle = async (): Promise<void> => {
-    if (titleEngine !== 'groq') return;
-    suggestedTitle = await suggestTitle(createGroqTextClient({ waitForBudgetMs: 10_000 }), input);
-  };
   if (!localReady) {
     await input.onStage?.('checking');
-    await suggestGroqTitle();
-    const confidence = computeConfidence(base);
-    if (engine !== 'groq' || input.isCancelled?.()) return { confidence, corrections: null, model: null, suggestedTitle };
-    await input.onStage?.('correcting');
-    const corrections = await suggestGroqCorrections(input, confidence);
-    console.log(`[session ${input.sessionId}] semantic: groq corrections ${corrections.length}`);
-    return { confidence, corrections, model: GROQ_CORRECTION_MODEL, suggestedTitle };
+    return { confidence: computeConfidence(base), corrections: null, model: null, suggestedTitle: null };
   }
 
-  await suggestGroqTitle();
+  // The title needs only a ready local model; corrections are a separate opt-in (llmCorrections).
+  const correct = (await readPreferences()).llmCorrections === true;
+  let suggestedTitle: string | null = null;
   let corrections: CorrectionItem[] | null = null;
   let model: string | null = null;
   try {
     const confidence = await withBatchSlot(() => withLocalLlm(async (client, modelId) => {
       model = modelId;
       await input.onStage?.('checking');
-      if (titleEngine === 'local') suggestedTitle = await suggestTitle(client, input); // inside the batch slot
+      suggestedTitle = await suggestTitle(client, input); // inside the batch slot
       const ppl = await scorePerplexity(client, input.tracks, modelId, input.isCancelled);
       const result = computeConfidence({ ...base, perplexity: ppl });
-      if (engine === 'local' && !input.isCancelled?.()) {
+      if (correct && !input.isCancelled?.()) {
         const targets = buildCorrectionTargets(input.tracks, input.utterances, result.detail.semantic?.segments ?? []);
         if (targets.length > 0) await input.onStage?.('correcting');
         corrections = targets.length > 0 ? await suggestCorrections(client, targets, input.isCancelled) : [];
       }
       return result;
     }));
-    if (engine === 'groq' && !input.isCancelled?.()) {
-      await input.onStage?.('correcting');
-      corrections = await suggestGroqCorrections(input, confidence);
-      model = GROQ_CORRECTION_MODEL;
-    }
     const sem = confidence.detail.semantic;
     const sum = sem?.perplexity;
     const segs = sem?.segments ?? [];
@@ -458,11 +407,6 @@ export async function runSemanticPass(input: SemanticPassInput): Promise<Semanti
     const message = err instanceof LlmUnavailableError || err instanceof Error ? err.message : String(err);
     console.warn(`[session ${input.sessionId}] semantic check skipped: ${message}`);
     const fallback = computeConfidence({ ...base, perplexity: { perTrack: [], flagged: [], error: message } });
-    if (engine === 'groq' && !input.isCancelled?.()) {
-      await input.onStage?.('correcting');
-      const groqItems = await suggestGroqCorrections(input, fallback);
-      return { confidence: fallback, corrections: groqItems, model: GROQ_CORRECTION_MODEL, suggestedTitle };
-    }
     return { confidence: fallback, corrections: null, model: null, suggestedTitle };
   }
 }

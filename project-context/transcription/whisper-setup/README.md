@@ -9,6 +9,7 @@
 - npm run setup also downloads a pinned, SHA256-verified yt-dlp (YTDLP_VERSION 2026.10.26) into the same folder as yt-dlp(.exe) for video-site links (AUG-149). electron-builder bundles it with the rest of whisper/bin/<platform>/.
 - The server resolves ffmpeg and ffprobe once in config.ts with precedence FFMPEG_PATH env, then bundled binary next to whisper-cli, then PATH.
 - Windows setup downloads a prebuilt release zip; macOS setup builds whisper-cli from source because no prebuilt macOS CLI is released.
+- whisper-server ships next to whisper-cli and keeps the model loaded during Live (AUG-219): on Windows it comes from the same release zip (SHA256 pinned in setup.ts), on macOS from the same source build. npm run setup adds it to installs that have only whisper-cli, which on macOS means one more build. The CUDA folder gets whisper-server.exe copied from win-x64 at first use. See: transcription/live-transcription.
 - macOS setup provisions its own cmake automatically, so no manual cmake install is required.
 - The whisper model ggml-large-v3-turbo-q8_0.bin (8-bit quantized, ~874 MB) auto-downloads on server startup and its SHA256 checksum is verified before use.
 - Downloads write to a .part file and rename to the final path only after checksum verification succeeds.

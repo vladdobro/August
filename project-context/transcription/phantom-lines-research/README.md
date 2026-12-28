@@ -2,6 +2,7 @@
 
 > Date: 2026-10-05 · Status: research only — no production code changed · Platforms: macOS + Windows
 > Follow-up: fixes 1, 2 and 6 implemented in AUG-127 — see project-context/transcription/live-transcription/README.md.
+> Groq was removed from August in AUG-220 (why: project-context/architecture/README.md, Groq removal decision). Everything about Groq below is history: the "Live Groq" path no longer exists, and fixes 4 and 6 no longer apply.
 
 ## TL;DR
 
@@ -9,7 +10,7 @@
 - Phantom [Me] lines ("Okay.", "Blessings.", "*thinks*"): live mic windows pass the whole-window RMS gate because of a short transient (click/breath) in an otherwise near-silent 4 s window; live has no VAD and no no-speech check, so whisper hallucinates short high-prior phrases; the blacklist does not contain them.
 - Repeated [Them] fragments ("the report. the report."): the live chunker carries 1 s of overlap into the next 4 s window, both windows are decoded, and the text is appended with no overlap dedup. Not caused by TranscriptMerger (not on the live path) and not mainly by whisper looping.
 - Speaker bleed is ruled out for the headphone sample; it does exist in another session (speakers or loud headphones) and causes a mic-side repetition loop.
-- Top fixes: Silero VAD / frame-based speech gate for live chunks, overlap dedup per speaker, Groq verbose_json no-speech gate.
+- Top fixes: Silero VAD / frame-based speech gate for live chunks, overlap dedup per speaker, Groq verbose_json no-speech gate (obsolete since AUG-220).
 
 ## Pipeline map
 
@@ -17,11 +18,11 @@
 |---|---|---|---|---|---|---|
 | Batch post-recording + retranscribe (`server/src/routes/sessions.ts` runDualTranscription → `transcribe()` in `server/src/services/whisper.ts` → alignDualSegments → mergeDualStream in `server/src/services/transcriptMerger.ts`) | Whole track, mic then system sequentially in one batch slot | `--max-context 0 --beam-size 1 --best-of 1 --vad --vad-model ggml-silero-v5.1.2.bin --output-json-full` (+ `--no-gpu` on CPU) | Silero, default params (threshold 0.5, min speech 250 ms, min silence 100 ms, pad 30 ms) | none | FILLER_ONLY_TEXTS, HALLUCINATION_BLACKLIST, credit-line strip, no-speech gate | Exact normalized whole-segment repeat vs previous kept segment within 30 s |
 | Live local (`server/src/services/liveTranscription.ts` transcribeChunk → runWhisper without `vad`) | 4 s windows, 1 s overlap (ChunkAccumulator in `client/src/services/liveTranscriptionClient.ts` for browser mic/system, `server/src/services/liveChunking.ts` for server-captured system) | Same flags minus `--vad` | none | Whole-window RMS > 0.006 | isLikelyFiller (FILLER + blacklist on the whole chunk text) + credit strip | none |
-| Live Groq (`server/src/services/groqTranscription.ts`, model whisper-large-v3, `response_format=text`) | Same chunking | n/a (API) | none | Same RMS gate | Same as live local | none. On rate limit (20 req/min) each overflow chunk falls back to local whisper (no VAD) |
+| Live Groq, removed in AUG-220 (`server/src/services/groqTranscription.ts`, model whisper-large-v3, `response_format=text`) | Same chunking | n/a (API) | none | Same RMS gate | Same as live local | none. On rate limit (20 req/min) each overflow chunk falls back to local whisper (no VAD) |
 
 - Mic capture: getUserMedia `{audio: true}` / deviceId only, so Chromium defaults apply (echo cancellation, noise suppression, AGC on). Chromium AEC cancels only audio Chromium itself plays, not Zoom/Teams output (inferred from Chromium behavior, not measured).
 - whisper-cli 1.8.4 JSON per segment has only `timestamps, offsets, text, tokens` (verified) — no `no_speech_prob`, so the merger's no-speech gate is a no-op; token-level `p` IS available.
-- Rate budget: 3 s hop per track = 20 windows/min/track. In the measured slice 92% of system windows and 5% of mic windows pass the gate → ~19–20 req/min, at the Groq limit, so a "Groq" live session is in practice a Groq + local mix.
+- Rate budget: 3 s hop per track = 20 windows/min/track. In the measured slice 92% of system windows and 5% of mic windows pass the gate → ~19–20 req/min, at the Groq limit, so a "Groq" live session was in practice a Groq + local mix.
 
 ## Evidence
 
@@ -70,7 +71,7 @@
 
 ## Filter coverage and gaps
 
-| Check | Batch | Live local | Live Groq |
+| Check | Batch | Live local | Live Groq (removed) |
 |---|---|---|---|
 | Silero VAD | yes | no | no |
 | Speech gate | n/a | whole-window RMS 0.006 | same |
@@ -91,9 +92,9 @@
 | 1 | Run Silero VAD on live-local chunks (`vad: true` in transcribeChunk); skip the chunk when VAD finds no speech | High (removed 2/2 phantoms in repro) | Low | `server/src/services/liveTranscription.ts` | Same on both: VAD model bundled next to whisper-cli on darwin-arm64 and win-x64; ~1 MB model, small per-chunk cost on Metal/Vulkan/CPU |
 | 2 | Frame-based speech gate instead of whole-window RMS: require ≥ ~300 ms of 20–30 ms frames above threshold before sending; applies to Groq too | High | Low | `client/src/services/liveTranscriptionClient.ts` + `server/src/services/liveChunking.ts` (keep both ports identical) + `liveChunking.test.ts` | Platform-neutral JS; also cuts Groq requests |
 | 3 | Overlap dedup per speaker: preferred — use token timestamps (local JSON tokens / Groq verbose_json words) and drop words that start inside the first 1 s when the previous window was emitted; fallback — fuzzy suffix/prefix word overlap (≤ 8 words, normalized, 1 mismatch allowed) | High | Medium | `server/src/services/liveTranscription.ts` (per-connection Map<Speaker, lastText>) | Platform-neutral |
-| 4 | Groq: request `response_format=verbose_json` and drop segments with no_speech_prob > 0.6 (and/or avg_logprob < −1) — field availability per Groq docs, verify before implementing (inferred) | High for Groq | Low | `server/src/services/groqTranscription.ts` | Network path only; same on both |
+| 4 | Obsolete since AUG-220. Groq: request `response_format=verbose_json` and drop segments with no_speech_prob > 0.6 (and/or avg_logprob < −1) — field availability per Groq docs, verify before implementing (inferred) | High for Groq | Low | `server/src/services/groqTranscription.ts` | Network path only; same on both |
 | 5 | Shared low-confidence rule: drop sound-event text matching `^\*[^*]+\*$` and ≤ 2-word mic utterances whose mean token p < ~0.5 (local JSON) | Medium | Low | `server/src/services/transcriptMerger.ts` (+ reuse in live) | Platform-neutral; thresholds must be validated on reference audio (merger constants are a SplitVox port) |
-| 6 | Groq rate budget: check that fixes 1–2 keep live traffic under 20 req/min; otherwise larger windows for Groq | Medium | Low | `server/src/services/liveTranscription.ts`, `groqTranscription.ts` | Same |
+| 6 | Obsolete since AUG-220. Groq rate budget: check that fixes 1–2 keep live traffic under 20 req/min; otherwise larger windows for Groq | Medium | Low | `server/src/services/liveTranscription.ts`, `groqTranscription.ts` | Same |
 | 7 | Batch: clamp VAD-stretched segment ends from token timestamps; make consecutive-repeat dedup role-aware in mergeDualStream | Low–Medium | Medium | `server/src/services/whisper.ts`, `transcriptMerger.ts` | Same; re-validate on reference session a49e4b18 |
 | 8 | Mic/system bleed suppression: drop a [Me] segment when its envelope correlates > 0.8 with the time-aligned system track and a [Them] segment overlaps | Low for headphone users, Medium for speaker users | Medium–High | new helper near `transcriptMerger.ts` (batch) | System track source differs (macOS audiotee / Windows WASAPI helper) but the comparison runs on the 16 kHz WAVs, so the logic is shared |
 
@@ -103,7 +104,7 @@ Not recommended: `--suppress-nst` (no effect in repro), raising the RMS threshol
 
 1. Live: Silero VAD + frame-based speech gate for live chunks (fixes 1, 2, 6).
 2. Live: per-speaker overlap dedup using token timestamps (fix 3).
-3. Groq: verbose_json no-speech gate (fix 4).
+3. Obsolete since AUG-220. Groq: verbose_json no-speech gate (fix 4).
 4. Shared filter: sound-event + low-confidence short-utterance rule, validated on reference audio (fix 5).
 5. Batch: VAD end-time clamp + role-aware dedup (fix 7).
 6. Optional: bleed suppression heuristic (fix 8).

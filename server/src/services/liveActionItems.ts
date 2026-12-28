@@ -1,4 +1,4 @@
-/// Live action items (AUG-165): cloud model (Groq, inside the AUG-164 consent) extracts NEW items behind a cheap gate; the local model (AUG-162), when enabled and downloaded, returns merge/delete operations by id every 20 s; without it the cloud call carries the dedup in the same request. User-edited fields are locked. Items persist continuously (pending file per liveKey, moved into the session folder on upload). Transcript text and items are never logged. AUG-168: when a Groq call is refused (rate-limited, error/timeout, blocked, or rate-budget for > 30 s) and the local model is ready, the same window is extracted locally (one live local call app-wide, >= 60/120 s apart, backoff on timeout). AUG-213: every item keeps a source anchor (time, speaker, verbatim quote from the server's buffer) and, from Groq only, a one-sentence context.
+/// Live action items (AUG-165): the local model (AUG-162), when enabled and downloaded, extracts NEW items behind a cheap gate and returns merge operations by id every 20 s; without it only manual and assistant items exist. User-edited fields are locked. Items persist continuously (pending file per liveKey, moved into the session folder on upload). Transcript text and items are never logged. AUG-213: every item keeps a source anchor (time, speaker, verbatim quote from the server's buffer). AUG-220: extraction is local only. The model shares the GPU with Live whisper, so it waits while Live is behind and is cancelled when Live falls behind.
 
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
@@ -6,8 +6,7 @@ import path from 'node:path';
 
 import { config } from '../config.js';
 import type { ActionItem, ActionItemAnchor, ActionItemSource, ActionItemsFile, Participants } from '../types.js';
-import { GroqTextSkipError, createGroqTextClient, isGroqTextBlocked, type GroqTextSkipReason } from './groqText.js';
-import { LlmClientError, type ChatCompletionRequest, type ChatCompletionResult, type LlmClient } from './llmClient.js';
+import { LlmClientError, type LlmClient } from './llmClient.js';
 import { llmInstallState, readLlmSettings } from './llmInstaller.js';
 import { LlmUnavailableError, withLocalLlm } from './llmServer.js';
 import * as sessionManager from './sessionManager.js';
@@ -20,14 +19,13 @@ export const ACTION_GATE_TICK_MS = 5_000;
 export const ACTION_MIN_NEW_WORDS = 25; // N: words since the last call needed for a trigger-driven call
 export const ACTION_TIMEOUT_MS = 60_000; // call anyway after 60 s ...
 export const ACTION_TIMEOUT_MIN_WORDS = 8; // ... if at least this much new speech arrived
-export const ACTION_MIN_INTERVAL_MS = 45_000; // hard floor between cloud calls -> <= 80 calls/hour
+/// The 120 s spacing of AUG-168 is gone: it existed because whisper reloaded its model for every chunk (fixed in AUG-219), and at
+/// 2000 characters per call it would lose speech from the buffer. liveBehind protects Live instead.
+export const ACTION_MIN_INTERVAL_MS = 45_000; // hard floor between extractions -> <= 80 calls/hour
 export const ACTION_LOCAL_DEDUP_INTERVAL_MS = 20_000; // 15-30 s per spec
 export const ACTION_MAX_BUFFER_CHARS = 4_000; // oldest new speech is dropped beyond this
-export const ACTION_MAX_ITEMS_IN_PROMPT = 40; // newest items only
+export const ACTION_MAX_ITEMS_IN_PROMPT = 15; // newest items only; the local model has a 4096-token context shared by prompt, items, speech and reply
 export const ACTION_CONTEXT_CHARS = 600; // tail of already-sent speech repeated as context (a call can fire mid-phrase)
-export const ACTION_BUDGET_FALLBACK_MS = 30_000; // rate-budget: gate open this long without a Groq call -> local fallback
-export const ACTION_LOCAL_INTERVAL_MS = 60_000; // min gap between local extractions per session
-export const ACTION_LOCAL_INTERVAL_LOCAL_WHISPER_MS = 120_000; // ... when live transcription itself runs on local whisper
 export const ACTION_LOCAL_MAX_INTERVAL_MS = 240_000; // timeout backoff cap
 export const ACTION_LOCAL_MAX_CHARS = 2_000; // transcript chars per local request
 export const ACTION_LOCAL_MAX_TOKENS = 400;
@@ -38,7 +36,6 @@ const MAX_NAME = 60;
 const MAX_CONTEXT = 240;
 const MAX_QUOTE = 400;
 const MAX_LINE_IDS = 3;
-export const ACTION_CLOUD_MAX_TOKENS = 900;
 export const ANCHOR_WINDOW_MS = 45_000;
 export const ANCHOR_MIN_OVERLAP = 0.5;
 const PENDING_MAX_AGE_MS = 7 * 24 * 3600_000;
@@ -111,7 +108,7 @@ export function actionTextSimilarity(a: string, b: string): number {
   return common / (sa.size + sb.size - common);
 }
 
-/// Applies model operations (local dedup and cloud Groq dedup alike). AUG-183 guard: delete ops are dropped for every model — a model may only merge, so a distinct item always survives; a merge is applied only when the two texts pass actionTextSimilarity >= ACTION_MERGE_MIN_SIMILARITY. Lock rules (AUG-165): locked items are never removed; in a merge the item with a manual edit survives; both edited -> skipped. `rejected` counts ops refused by the guard (deletes + dissimilar merges), not lock skips.
+/// Applies model operations. AUG-183 guard: delete ops are dropped for every model — a model may only merge, so a distinct item always survives; a merge is applied only when the two texts pass actionTextSimilarity >= ACTION_MERGE_MIN_SIMILARITY. Lock rules (AUG-165): locked items are never removed; in a merge the item with a manual edit survives; both edited -> skipped. `rejected` counts ops refused by the guard (deletes + dissimilar merges), not lock skips.
 export function applyDedupOps(items: ActionItem[], ops: DedupOp[]): { items: ActionItem[]; applied: number; rejected: number } {
   let list = items.map((i) => ({ ...i }));
   let applied = 0;
@@ -151,11 +148,7 @@ function sanitizeOps(raw: unknown, knownIds: Set<string>): DedupOp[] {
   return ops;
 }
 
-export function parseExtractionResponse(
-  content: string,
-  knownIds: Set<string>,
-  opts: { allowContext?: boolean } = {},
-): { newItems: Array<{ text: string; owner: string; source: ActionItemSource; lines?: number[]; context?: string }>; ops: DedupOp[] } | null {
+export function parseExtractionResponse(content: string): Array<{ text: string; owner: string; source: ActionItemSource; lines?: number[] }> | null {
   const start = content.indexOf('{');
   const end = content.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
@@ -167,7 +160,7 @@ export function parseExtractionResponse(
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const o = parsed as Record<string, unknown>;
-  const newItems: Array<{ text: string; owner: string; source: ActionItemSource; lines?: number[]; context?: string }> = [];
+  const newItems: Array<{ text: string; owner: string; source: ActionItemSource; lines?: number[] }> = [];
   if (Array.isArray(o.new)) {
     for (const r of o.new) {
       if (!r || typeof r !== 'object') continue;
@@ -177,19 +170,15 @@ export function parseExtractionResponse(
       if (!text) continue;
       const owner = typeof n.owner === 'string' ? n.owner.trim().slice(0, MAX_OWNER) : '';
       const source: ActionItemSource = n.source === 'Me' || n.source === 'Them' ? n.source : 'Them';
-      const item: { text: string; owner: string; source: ActionItemSource; lines?: number[]; context?: string } = { text, owner, source };
+      const item: { text: string; owner: string; source: ActionItemSource; lines?: number[] } = { text, owner, source };
       if (Array.isArray(n.lines)) {
         const lines = n.lines.filter((x): x is number => Number.isInteger(x));
         if (lines.length > 0) item.lines = lines;
       }
-      if (opts.allowContext) {
-        const context = cleanContext(n.context);
-        if (context) item.context = context;
-      }
       newItems.push(item);
     }
   }
-  return { newItems, ops: sanitizeOps(o.ops, knownIds) };
+  return newItems;
 }
 
 export function parseDedupResponse(content: string, knownIds: Set<string>): DedupOp[] | null {
@@ -431,7 +420,7 @@ export class LiveActionItemsStore {
     this.changed();
   }
 
-  addItems(raw: Array<{ text: string; owner: string; source: ActionItemSource; context?: string; anchor?: ActionItemAnchor }>): number {
+  addItems(raw: Array<{ text: string; owner: string; source: ActionItemSource; anchor?: ActionItemAnchor }>): number {
     let added = 0;
     for (const r of raw) {
       const key = normalizeForCompare(r.text);
@@ -442,7 +431,6 @@ export class LiveActionItemsStore {
         owner: r.owner,
         source: r.source,
         createdAt: new Date().toISOString(),
-        ...(r.context ? { context: r.context } : {}),
         ...(r.anchor ? { anchor: r.anchor } : {}),
       });
       added++;
@@ -473,20 +461,6 @@ export class LiveActionItemsStore {
       this.changed();
     }
     return { applied, rejected };
-  }
-
-  /// AUG-213: a live line was corrected (AUG-164); keep the quotes of items anchored to it in step. Locks do not apply.
-  correctQuoteLine(lineId: string, oldText: string, newText: string): boolean {
-    if (!oldText || oldText === newText) return false;
-    let any = false;
-    for (const item of this.file.items) {
-      const a = item.anchor;
-      if (!a?.quote || !a.lineIds?.includes(lineId) || !a.quote.includes(oldText)) continue;
-      a.quote = a.quote.replace(oldText, newText).slice(0, MAX_QUOTE);
-      any = true;
-    }
-    if (any) this.changed();
-    return any;
   }
 
   editItem(id: string, patch: { text?: unknown; owner?: unknown; context?: unknown }): boolean {
@@ -775,23 +749,12 @@ export function speechLanguage(texts: string[]): string | null {
   return uk >= 3 ? 'Ukrainian' : 'Russian';
 }
 
-export const EXTRACT_SYSTEM_PROMPT = `You track action items (agreements, tasks, promises) in a live meeting transcript.
-Speakers: "Me" is the app user (microphone), "Them" is the other side. Participant names, when known, are in "participants".
-Input JSON: {"participants":{"Me":string|null,"Them":string|null},"items":[{"id","text","owner"}],"context":[{"n","speaker","text"}],"transcript":[{"n","speaker","text"}],"dedup":boolean,"language":string|null}.
-"items" are already known. "transcript" is only the new speech since the last call. "context" is the speech right before it, already processed: use it only to understand what "transcript" refers to (a commitment can start in "context" and be confirmed in "transcript"). Every entry of "context" and "transcript" has a number "n".
-Return only NEW action items made or confirmed in "transcript" that are not already in "items". Each new item: {"text": a short task in the transcript's language with the deadline if one was said, e.g. "Подготовить отчёт к пятнице", "owner": who must do it — "Me", "Them", or a person's name said explicitly, "source": the speaker who said it, "Me" or "Them", "lines": the numbers "n" of the 1-3 entries where the task was said or confirmed, "context": one sentence in the transcript's language that makes the task understandable on its own — what it refers to, who asked whom, why, the deadline if it was said; only facts that were said, nothing invented; "" when the text needs nothing more}.
-If "language" is set, write every "text" and "context" in that language, even when the speech mixes in English words; keep names as said.
-Resolve pronouns by speaker: when Me says "you will do X", the owner is Them; when Me says "I will do X", the owner is Me; the other way round when Them speaks.
-Only concrete commitments or assignments; skip ideas, questions and small talk. If there is nothing new, return an empty list.
-If "dedup" is true, also return merge operations for "items" that describe the same task: {"op":"merge","into":"<id>","from":"<id>"} keeps "into" and removes "from". Never merge different tasks, never delete items, never invent ids.
-Reply with only JSON: {"new":[...],"ops":[...]}.`;
-
 export const DEDUP_SYSTEM_PROMPT = `You clean up a list of meeting action items. Input: a JSON array of {"id","text","owner"}.
 Find pairs of items that describe the same task (same action and object, possibly in different words) and return merge operations: {"op":"merge","into":"<id>","from":"<id>"} keeps "into" and removes "from".
 Different tasks are never merged, even when they share a person or a deadline. Never delete items, never invent ids and never rewrite text. If there is nothing to do, return [].
 Reply with only a JSON array of operations.`;
 
-/// AUG-168: small local models invent content (AUG-161), so the local prompt allows explicit commitments only and never asks for dedup.
+/// Small local models invent content (AUG-161), so the prompt allows explicit commitments only, asks for no context sentence and never asks for dedup.
 export const LOCAL_EXTRACT_SYSTEM_PROMPT = `You find action items in a fragment of a live meeting transcript.
 Speakers: "Me" is the app user, "Them" is the other side. Input JSON: {"participants":{"Me":string|null,"Them":string|null},"items":[{"id","text","owner"}],"context":[{"n","speaker","text"}],"transcript":[{"n","speaker","text"}],"language":string|null}.
 "items" are already known; "context" is earlier speech for reference only. Every entry of "context" and "transcript" has a number "n".
@@ -822,28 +785,12 @@ export function buildSaidAnchor(lines: number[] | undefined, numbered: BufferEnt
   };
 }
 
-/// AUG-168: one live local LLM call at a time app-wide — local fallback extraction and local dedup of every session share it. Non-blocking: a busy slot skips the call. The batch semantic pass (semanticCheck, AUG-163) is deliberately not covered.
+/// One live local LLM call at a time app-wide: extraction and dedup of every session share it. Non-blocking: a busy slot skips the call. The batch semantic pass (semanticCheck, AUG-163) is deliberately not covered.
 export const liveLocalSlot = {
   busy: false,
   tryAcquire(): boolean { if (this.busy) return false; this.busy = true; return true; },
   release(): void { this.busy = false; },
 };
-
-export type LocalFallbackTrigger = 'rate-limited' | 'error' | 'blocked' | 'rate-budget';
-
-/// Which Groq refusal allows a local extraction. Timeouts arrive as 'error'. Null: no fallback.
-export function localFallbackTrigger(s: { skipReason: GroqTextSkipReason; groqBlocked: boolean; gateOpenMs: number }): LocalFallbackTrigger | null {
-  if (s.skipReason === 'no-key') return null;
-  if (s.groqBlocked) return 'blocked';
-  if (s.skipReason === 'rate-budget') return s.gateOpenMs > ACTION_BUDGET_FALLBACK_MS ? 'rate-budget' : null;
-  return s.skipReason;
-}
-
-/// Min gap between local extractions: base 60 s (120 s on local whisper), doubled per consecutive timeout, capped at 240 s.
-export function localFallbackIntervalMs(liveEngine: 'local' | 'groq', backoff: number): number {
-  const base = liveEngine === 'local' ? ACTION_LOCAL_INTERVAL_LOCAL_WHISPER_MS : ACTION_LOCAL_INTERVAL_MS;
-  return Math.min(base * backoff, ACTION_LOCAL_MAX_INTERVAL_MS);
-}
 
 /// Oldest speech first, up to maxChars (the first entry is cut when it alone is longer). `sent` are the buffer entries to drop after the call.
 export function takeLocalChunk(entries: BufferEntry[], maxChars: number): { sent: BufferEntry[]; transcript: Array<{ speaker: ActionItemSource; text: string }> } {
@@ -861,28 +808,29 @@ export function takeLocalChunk(entries: BufferEntry[], maxChars: number): { sent
   return { sent, transcript };
 }
 
+export type LocalModelState = 'ready' | 'off' | 'missing';
+
+/// What the Action items panel needs to know: 'off' = not switched on in Settings, 'missing' = on but not downloaded (yet).
+export async function localModelState(): Promise<LocalModelState> {
+  try {
+    const s = await readLlmSettings();
+    if (!s.enabled) return 'off';
+    return (await llmInstallState(s.model)) === 'ready' ? 'ready' : 'missing';
+  } catch {
+    return 'off';
+  }
+}
+
 interface ExtractorDeps {
-  cloudChat: (req: ChatCompletionRequest) => Promise<ChatCompletionResult>;
   withLocal: <T>(fn: (client: LlmClient) => Promise<T>) => Promise<T>;
-  localReady: () => Promise<boolean>;
+  localState: () => Promise<LocalModelState>;
   now: () => number;
-  groqBlocked?: () => boolean;
 }
 
 const defaultDeps: ExtractorDeps = {
-  // New client per call so a minute 429 recovers after the limiter cooldown.
-  cloudChat: (req) => createGroqTextClient().chat(req),
   withLocal: (fn) => withLocalLlm((client) => fn(client)),
-  localReady: async () => {
-    try {
-      const s = await readLlmSettings();
-      return s.enabled && (await llmInstallState(s.model)) === 'ready';
-    } catch {
-      return false;
-    }
-  },
+  localState: localModelState,
   now: () => Date.now(),
-  groqBlocked: isGroqTextBlocked,
 };
 
 export class LiveActionItemsExtractor {
@@ -890,25 +838,23 @@ export class LiveActionItemsExtractor {
   private context: BufferEntry[] = [];
   private lastCallAt = 0;
   private inFlight = false;
-  private priorityPending = false;
   private localInFlight = false;
   private stopped = false;
-  private localReady = false;
+  private state: LocalModelState | null = null; // null until the first look, so that one is always reported
   private lastDedupVersion = -1;
-  private cloudCalls = 0;
-  private gateOpenedAt = 0;
-  private lastLocalAt = 0;
-  private localBackoff = 1;
-  private localCalls = 0;
-  private controller = new AbortController();
+  private retryAt = 0;
+  private backoff = 1;
+  private calls = 0;
+  private lastSkip = '';
+  private call: AbortController | null = null;
   private gateTimer: NodeJS.Timeout | null = null;
   private dedupTimer: NodeJS.Timeout | null = null;
-  private quoteLines = new Map<string, string>(); // AUG-213: line id -> current text of lines referenced by anchors
 
-  constructor(private readonly store: LiveActionItemsStore, private readonly deps: ExtractorDeps = defaultDeps, private readonly opts: { liveEngine?: () => 'local' | 'groq' } = {}) {}
-
-  /// AUG-167: true from the moment the gate opens until the cloud call goes through; LiveTextCorrector yields while it is set. A rate-budget skip keeps it set (the gate stays open and retries on the next 5 s tick). AUG-168: cleared as soon as the extractor switches to a local call — the priority covers Groq calls only.
-  get cloudCallPending(): boolean { return this.priorityPending; }
+  constructor(
+    private readonly store: LiveActionItemsStore,
+    private readonly deps: ExtractorDeps = defaultDeps,
+    private readonly opts: { liveBehind?: () => boolean; onModelState?: (s: LocalModelState) => void } = {},
+  ) {}
 
   start(): void {
     this.lastCallAt = this.deps.now();
@@ -916,20 +862,18 @@ export class LiveActionItemsExtractor {
     this.gateTimer.unref?.();
     this.dedupTimer = setInterval(() => { void this.localDedupTick(); }, ACTION_LOCAL_DEDUP_INTERVAL_MS);
     this.dedupTimer.unref?.();
-    void this.refreshLocalReady();
+    void this.refreshState();
   }
 
   stop(): void {
     this.stopped = true;
-    this.priorityPending = false;
     if (this.gateTimer) clearInterval(this.gateTimer);
     if (this.dedupTimer) clearInterval(this.dedupTimer);
     this.gateTimer = null;
     this.dedupTimer = null;
-    this.controller.abort();
+    this.call?.abort();
     this.buffer = [];
     this.context = [];
-    this.quoteLines.clear();
   }
 
   addTranscript(id: string, speaker: ActionItemSource, text: string, at?: number): void {
@@ -940,38 +884,27 @@ export class LiveActionItemsExtractor {
     }
   }
 
-  /// AUG-164 corrected chunk still in the buffer: replace its text.
-  noteCorrection(id: string, text: string): void {
-    const entry = this.buffer.find((e) => e.id === id);
-    if (entry) entry.text = text;
-    const ctxEntry = this.context.find((e) => e.id === id);
-    if (ctxEntry) ctxEntry.text = text;
-    const old = this.quoteLines.get(id);
-    if (old !== undefined) {
-      this.store.correctQuoteLine(id, old, text);
-      this.quoteLines.set(id, text);
-    }
+  private withAnchors(newItems: Array<{ text: string; owner: string; source: ActionItemSource; lines?: number[] }>, numbered: BufferEntry[], firstSent: BufferEntry | undefined) {
+    return newItems.map(({ lines, ...rest }) => ({ ...rest, anchor: buildSaidAnchor(lines, numbered, firstSent, this.store.file.recordingStartedAt) }));
   }
 
-  private withAnchors(newItems: Array<{ text: string; owner: string; source: ActionItemSource; lines?: number[]; context?: string }>, numbered: BufferEntry[], firstSent: BufferEntry | undefined) {
-    return newItems.map(({ lines, ...rest }) => {
-      const anchor = buildSaidAnchor(lines, numbered, firstSent, this.store.file.recordingStartedAt);
-      for (const id of anchor.lineIds ?? []) {
-        const e = numbered.find((x) => x.id === id);
-        if (!e) continue;
-        this.quoteLines.set(id, e.text.trim());
-        if (this.quoteLines.size > 300) this.quoteLines.delete(this.quoteLines.keys().next().value as string);
-      }
-      return { ...rest, anchor };
-    });
+  private async refreshState(): Promise<void> {
+    const next = await this.deps.localState().catch((): LocalModelState => 'off');
+    if (this.stopped || next === this.state) return;
+    this.state = next;
+    this.opts.onModelState?.(next);
   }
 
-  private async refreshLocalReady(): Promise<void> {
-    try {
-      this.localReady = await this.deps.localReady();
-    } catch {
-      this.localReady = false;
-    }
+  /// The 5 s tick would repeat the same reason, so only a change is logged.
+  private skip(reason: string): void {
+    if (reason === this.lastSkip) return;
+    this.lastSkip = reason;
+    console.log(`[actionItems] extraction skipped: ${reason}`);
+  }
+
+  private slowDown(): void {
+    this.backoff = Math.min(this.backoff * 2, 4);
+    this.retryAt = this.deps.now() + Math.min(ACTION_TIMEOUT_MS * this.backoff, ACTION_LOCAL_MAX_INTERVAL_MS);
   }
 
   /// Sent speech leaves the buffer but its tail stays as context for the next call: a call can fire mid-phrase.
@@ -984,97 +917,37 @@ export class LiveActionItemsExtractor {
   }
 
   async tick(): Promise<void> {
-    if (this.inFlight || this.stopped) return;
-    const newWords = this.buffer.reduce((n, e) => n + countWords(e.text), 0);
-    const triggerSeen = this.buffer.some((e) => hasTrigger(e.text));
-    const sinceLastMs = this.deps.now() - this.lastCallAt;
-    if (!actionGateOpen({ newWords, triggerSeen, sinceLastMs })) { this.priorityPending = false; this.gateOpenedAt = 0; return; }
-    if (this.gateOpenedAt === 0) this.gateOpenedAt = this.deps.now();
-    this.priorityPending = true;
-
+    if (this.stopped) return;
+    if (this.opts.liveBehind?.()) this.call?.abort(); // also covers a running dedup
+    if (this.inFlight) return;
     this.inFlight = true;
-    const snapshot = this.buffer.slice();
-    const numbered = [...this.context, ...snapshot]; // AUG-213: captured before the await (dropSent changes this.context)
-    const ctxLen = this.context.length;
-    const reason = triggerSeen && newWords >= ACTION_MIN_NEW_WORDS ? 'trigger' : 'timeout';
-    let keepPending = false;
     try {
-      const dedup = !this.localReady && this.store.file.items.length >= 2;
-      const sentItems = this.store.file.items.slice(-ACTION_MAX_ITEMS_IN_PROMPT).map(({ id, text, owner }) => ({ id, text, owner }));
-      const p = this.store.file.participants;
-      const payload = {
-        participants: { Me: p.me || null, Them: p.them || null },
-        items: sentItems,
-        context: this.context.map(({ speaker, text }, i) => ({ n: i + 1, speaker, text })),
-        transcript: snapshot.map(({ speaker, text }, i) => ({ n: ctxLen + i + 1, speaker, text })),
-        dedup,
-        language: speechLanguage([...this.context, ...snapshot].map((e) => e.text)),
-      };
-      const result = await this.deps.cloudChat({
-        messages: [
-          { role: 'system', content: EXTRACT_SYSTEM_PROMPT },
-          { role: 'user', content: JSON.stringify(payload) },
-        ],
-        temperature: 0,
-        maxTokens: ACTION_CLOUD_MAX_TOKENS,
-        timeoutMs: 20_000,
-        signal: this.controller.signal,
-      });
-      if (this.stopped) return;
-      this.cloudCalls++;
-      this.lastCallAt = this.deps.now();
-      this.gateOpenedAt = 0;
-      this.dropSent(snapshot);
-      const parsed = parseExtractionResponse(result.content, new Set(sentItems.map((i) => i.id)), { allowContext: true });
-      if (!parsed) {
-        console.log(`[actionItems] cloud call #${this.cloudCalls} (${reason}): unparseable`);
-      } else {
-        const added = this.store.addItems(this.withAnchors(parsed.newItems, numbered, snapshot[0]));
-        const { applied, rejected } = dedup ? this.store.applyOps(parsed.ops) : { applied: 0, rejected: 0 };
-        const guard = rejected > 0 ? `, ${rejected} rejected by guard` : '';
-        console.log(`[actionItems] cloud call #${this.cloudCalls} (${reason}, dedup=${dedup ? 'cloud' : this.localReady ? 'local' : 'none'}): +${added} new, ${applied} op(s)${guard}, ${this.store.file.items.length} total`);
-      }
-    } catch (err) {
-      if (this.stopped) return;
-      const skipReason: GroqTextSkipReason = err instanceof GroqTextSkipError ? err.reason : 'error';
-      const trigger = localFallbackTrigger({ skipReason, groqBlocked: this.deps.groqBlocked?.() ?? false, gateOpenMs: this.deps.now() - this.gateOpenedAt });
-      if (skipReason === 'rate-budget' && !trigger) {
-        keepPending = true;
-        console.log('[actionItems] cloud call skipped: rate-budget');
-      } else {
-        if (skipReason === 'rate-limited' || skipReason === 'error') this.cloudCalls++;
-        this.lastCallAt = this.deps.now();
-        this.gateOpenedAt = 0;
-        console.log(`[actionItems] cloud call skipped: ${skipReason}`);
-        if (trigger) await this.runLocalFallback(trigger, snapshot);
-        else this.dropSent(snapshot);
-      }
+      // While the model is not usable every tick looks again, so switching it on in Settings works mid-meeting.
+      if (this.state !== 'ready') await this.refreshState();
+      const now = this.deps.now();
+      const newWords = this.buffer.reduce((n, e) => n + countWords(e.text), 0);
+      const triggerSeen = this.buffer.some((e) => hasTrigger(e.text));
+      if (now < this.retryAt || !actionGateOpen({ newWords, triggerSeen, sinceLastMs: now - this.lastCallAt })) return;
+      await this.refreshState();
+      if (this.stopped || this.state !== 'ready') return; // speech stays in the bounded buffer
+      await this.extract(triggerSeen && newWords >= ACTION_MIN_NEW_WORDS ? 'trigger' : 'timeout');
     } finally {
       this.inFlight = false;
-      if (!keepPending) this.priorityPending = false;
     }
   }
 
-  private localIntervalMs(): number {
-    return localFallbackIntervalMs(this.opts.liveEngine?.() ?? 'local', this.localBackoff);
-  }
-
-  /// AUG-168: extraction of a refused window through the local model. Without a ready local model the window is dropped exactly as before; when the interval or the shared slot blocks the call, the speech stays in the buffer for the next attempt.
-  private async runLocalFallback(trigger: LocalFallbackTrigger, snapshot: BufferEntry[]): Promise<void> {
-    this.priorityPending = false; // AUG-167 priority covers Groq calls only
-    const skip = (reason: string) => console.log(`[actionItems] local fallback skipped: ${reason}`);
-    await this.refreshLocalReady();
-    if (this.stopped) return;
-    if (!this.localReady) { this.dropSent(snapshot); return; }
-    const now = this.deps.now();
-    if (this.lastLocalAt > 0 && now - this.lastLocalAt < this.localIntervalMs()) { skip('interval'); return; }
-    if (!liveLocalSlot.tryAcquire()) { skip('busy'); return; }
-    this.lastLocalAt = now;
-    const n = ++this.localCalls;
+  /// Speech leaves the buffer only after a reply; a skipped or failed call keeps it for the next attempt.
+  private async extract(reason: 'trigger' | 'timeout'): Promise<void> {
+    if (this.opts.liveBehind?.()) { this.skip('live is behind'); return; }
+    if (!liveLocalSlot.tryAcquire()) { this.skip('busy'); return; }
+    this.lastCallAt = this.deps.now();
+    this.lastSkip = '';
+    const n = ++this.calls;
+    const call = (this.call = new AbortController());
     try {
-      const { sent, transcript } = takeLocalChunk(snapshot, ACTION_LOCAL_MAX_CHARS);
+      const { sent, transcript } = takeLocalChunk(this.buffer.slice(), ACTION_LOCAL_MAX_CHARS);
       const ctx = this.context.slice();
-      const numbered = [...ctx, ...sent];
+      const numbered = [...ctx, ...sent]; // AUG-213: captured before the await (dropSent changes this.context)
       const sentItems = this.store.file.items.slice(-ACTION_MAX_ITEMS_IN_PROMPT).map(({ id, text, owner }) => ({ id, text, owner }));
       const p = this.store.file.participants;
       const payload = {
@@ -1082,7 +955,7 @@ export class LiveActionItemsExtractor {
         items: sentItems,
         context: ctx.map(({ speaker, text }, i) => ({ n: i + 1, speaker, text })),
         transcript: transcript.map((e, i) => ({ n: ctx.length + i + 1, ...e })),
-        language: speechLanguage([...this.context.map((e) => e.text), ...transcript.map((e) => e.text)]),
+        language: speechLanguage([...ctx.map((e) => e.text), ...transcript.map((e) => e.text)]),
       };
       const content = (
         await this.deps.withLocal((client) =>
@@ -1094,40 +967,48 @@ export class LiveActionItemsExtractor {
             temperature: 0,
             maxTokens: ACTION_LOCAL_MAX_TOKENS,
             timeoutMs: ACTION_LOCAL_TIMEOUT_MS,
-            signal: this.controller.signal,
+            signal: call.signal,
           }),
         )
       ).content;
       if (this.stopped) return;
-      this.localBackoff = 1;
+      this.backoff = 1;
       this.dropSent(sent);
-      const parsed = parseExtractionResponse(content, new Set(sentItems.map((i) => i.id)));
-      if (!parsed) console.log(`[actionItems] local fallback #${n} (${trigger}): unparseable`);
+      const parsed = parseExtractionResponse(content);
+      if (!parsed) console.log(`[actionItems] extraction #${n} (${reason}): unparseable`);
       else {
-        const added = this.store.addItems(this.withAnchors(parsed.newItems, numbered, sent[0]));
-        console.log(`[actionItems] local fallback #${n} (${trigger}): +${added} new, ${this.store.file.items.length} total`);
+        const added = this.store.addItems(this.withAnchors(parsed, numbered, sent[0]));
+        console.log(`[actionItems] extraction #${n} (${reason}): +${added} new, ${this.store.file.items.length} total`);
       }
     } catch (err) {
       if (this.stopped) return;
-      if (err instanceof LlmUnavailableError) { this.localReady = false; skip('local model unavailable'); }
-      else if (err instanceof LlmClientError && err.status === null && err.message.includes('timed out')) {
-        this.localBackoff = Math.min(this.localBackoff * 2, 4);
-        skip(`timeout, next local call in >= ${Math.round(this.localIntervalMs() / 1000)} s`);
-      } else skip('error');
+      // The abort check comes first: the client reports a cancel and a timeout with the same error.
+      if (call.signal.aborted) {
+        this.skip('live fell behind');
+        this.slowDown();
+      } else if (err instanceof LlmUnavailableError) {
+        this.skip('local model unavailable');
+        this.slowDown();
+      } else if (err instanceof LlmClientError && err.status === null && err.message.includes('timed out')) {
+        this.slowDown();
+        this.skip(`timeout, next call in >= ${Math.round((this.retryAt - this.deps.now()) / 1000)} s`);
+      } else this.skip('error');
     } finally {
+      this.call = null;
       liveLocalSlot.release();
     }
   }
 
   async localDedupTick(): Promise<void> {
-    if (this.stopped || this.localInFlight) return;
-    await this.refreshLocalReady();
-    if (!this.localReady) return;
+    if (this.stopped || this.localInFlight || this.opts.liveBehind?.()) return;
+    await this.refreshState();
+    if (this.stopped || this.state !== 'ready' || this.deps.now() < this.retryAt) return;
     const items = this.store.file.items;
     if (items.length < 2 || this.store.version === this.lastDedupVersion) return;
     if (!liveLocalSlot.tryAcquire()) return; // AUG-168: a local extraction (any session) is running
 
     this.localInFlight = true;
+    const call = (this.call = new AbortController());
     try {
       const list = items.map(({ id, text, owner }) => ({ id, text, owner }));
       const known = new Set(list.map((i) => i.id));
@@ -1141,7 +1022,7 @@ export class LiveActionItemsExtractor {
             temperature: 0,
             maxTokens: 256,
             timeoutMs: 30_000,
-            signal: this.controller.signal,
+            signal: call.signal,
           }),
         )
       ).content;
@@ -1151,9 +1032,10 @@ export class LiveActionItemsExtractor {
       this.lastDedupVersion = this.store.version;
       if (ops.length > 0) console.log(`[actionItems] local dedup: ${applied}/${ops.length} op(s) applied, ${rejected} rejected by guard, ${this.store.file.items.length} total`);
     } catch (err) {
-      if (err instanceof LlmUnavailableError) this.localReady = false;
+      if (err instanceof LlmUnavailableError) this.slowDown();
       console.log(`[actionItems] local dedup skipped: ${(err as Error).message}`);
     } finally {
+      this.call = null;
       this.localInFlight = false;
       liveLocalSlot.release();
     }

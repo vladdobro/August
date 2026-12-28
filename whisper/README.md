@@ -30,9 +30,9 @@ after the build completes.
 ## Binary layout
 
 ```
-whisper/bin/win-x64/       whisper-cli.exe + DLLs, from the v1.8.4 release zip, + vulkan-1.dll (Khronos Vulkan loader 1.4.357.0) + VulkanRT-License.txt
-whisper/bin/darwin-arm64/  whisper-cli, static binary built from the v1.8.4 source tarball (Metal embedded)
-whisper/bin/darwin-x64/    whisper-cli, static binary built from the v1.8.4 source tarball
+whisper/bin/win-x64/       whisper-cli.exe, whisper-server.exe + DLLs, from the v1.8.4 release zip, + vulkan-1.dll (Khronos Vulkan loader 1.4.357.0) + VulkanRT-License.txt
+whisper/bin/darwin-arm64/  whisper-cli, whisper-server, static binaries built from the v1.8.4 source tarball (Metal embedded)
+whisper/bin/darwin-x64/    whisper-cli, whisper-server, static binaries built from the v1.8.4 source tarball
 whisper/bin/win-x64/       + ffmpeg.exe, ffprobe.exe   (BtbN LGPL static build 9.0.2)
 whisper/bin/darwin-arm64/  + ffmpeg, ffprobe           (ffmpeg.martin-riedl.de static build 9.0.2, GPL)
 whisper/bin/darwin-x64/    + ffmpeg, ffprobe           (ffmpeg.martin-riedl.de static build 9.0.2, GPL)
@@ -43,6 +43,12 @@ whisper/bin/darwin-x64/    + audiotee                  (macOS only; built from s
 This folder is git-ignored (see `.gitignore`) — `npm run setup` (re)creates it. If a legacy
 `whisper/bin/whisper-cli.exe` (from before this per-platform layout) is found, setup migrates it into
 `whisper/bin/win-x64/` instead of re-downloading.
+
+## Live transcription
+
+During Live, one `whisper-server` on 127.0.0.1 (random port and URL prefix) keeps the model loaded between chunks;
+it stops 15 s after Live ends. If it is unavailable, chunks go to `whisper-cli`. On the CUDA engine
+`whisper-server.exe` is copied from `whisper/bin/win-x64/` into the CUDA folder at first use.
 
 ## ffmpeg
 

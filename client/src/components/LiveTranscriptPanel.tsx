@@ -7,9 +7,6 @@ import { scrollBehavior } from '../services/actionItemSource';
 export interface LiveLinePart {
   id?: string;
   text: string;
-  correctedAt?: number;
-  /// AUG-164: text as recognized, before the first online correction; shown on hover.
-  original?: string;
   /// AUG-214: ms from the recording start when the part arrived; places items that carry only a time (added by hand).
   at?: number;
 }
@@ -29,6 +26,7 @@ interface LiveTranscriptPanelProps {
   status: LiveStatus;
   error: string | null;
   warning: string | null;
+  textFailing?: boolean; // AUG-218: live chunks are failing right now
   micUnavailable: boolean;
   onPause: () => void;
   onResume: () => void;
@@ -77,7 +75,7 @@ const subscribeNarrow = (cb: () => void) => {
 const getNarrow = () => narrowMq?.matches ?? false;
 
 const LiveTranscriptPanel: React.FC<LiveTranscriptPanelProps> = ({
-  lines, status, error, warning, micUnavailable, onPause, onResume, onCopyAll, onCopyAndClear, skipClearConfirmation, onClose, onStop, onClearAll, elapsed, onEndRecording, onCompact, aside, columns, ctxCount, onCtx, micMuted, onToggleMute, mutedHint, mode = 'live', onStartLive, sourcePartId, sourceNonce, onSourceBack,
+  lines, status, error, warning, textFailing, micUnavailable, onPause, onResume, onCopyAll, onCopyAndClear, skipClearConfirmation, onClose, onStop, onClearAll, elapsed, onEndRecording, onCompact, aside, columns, ctxCount, onCtx, micMuted, onToggleMute, mutedHint, mode = 'live', onStartLive, sourcePartId, sourceNonce, onSourceBack,
 }) => {
   const bodyRef = useRef<HTMLDivElement>(null);
   const [autoScroll, setAutoScroll] = useState(true);
@@ -235,11 +233,12 @@ const LiveTranscriptPanel: React.FC<LiveTranscriptPanelProps> = ({
         </div>
       )}
 
-      {(meeting ? mutedHint : (micUnavailable || error || warning || mutedHint)) && (
+      {(meeting ? mutedHint : (micUnavailable || error || warning || textFailing || mutedHint)) && (
         <div className="live-panel-notices">
           {!meeting && micUnavailable && <div className="live-panel-notice">Microphone unavailable — showing Them only</div>}
           {!meeting && error && <div className="live-panel-warning">{error}</div>}
           {!meeting && warning && <div className="live-panel-notice">{warning}</div>}
+          {!meeting && textFailing && <div className="live-panel-notice" role="status">Some live text is missing. Still trying — the recording continues.</div>}
           {mutedHint && <div className="live-panel-notice live-panel-notice--muted">You're muted in August</div>}
         </div>
       )}
@@ -290,12 +289,9 @@ const LiveTranscriptPanel: React.FC<LiveTranscriptPanelProps> = ({
                 <span className="live-line-text">
                   {line.parts && line.parts.length > 0
                     ? line.parts.map((p, j) => (
-                      <React.Fragment key={`${p.id ?? j}-${p.correctedAt ?? 0}`}>
+                      <React.Fragment key={p.id ?? j}>
                         {j > 0 && ' '}
-                        <span
-                          className={p.correctedAt ? 'live-line-part live-line-part--corrected' : 'live-line-part'}
-                          data-original={p.correctedAt && p.original ? p.original : undefined}
-                        >
+                        <span className="live-line-part">
                           {p.text}
                         </span>
                       </React.Fragment>

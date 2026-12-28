@@ -1,5 +1,4 @@
-/// Provider-agnostic client for OpenAI-compatible chat completions (AUG-162). Knows nothing about llama.cpp: the same
-/// client is reused for Groq (`https://api.groq.com/openai/v1` + GROQ_API_KEY) in a later task.
+/// Provider-agnostic client for OpenAI-compatible chat completions (AUG-162). Knows nothing about llama.cpp.
 
 export interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
@@ -14,8 +13,6 @@ export interface ChatCompletionRequest {
   logprobs?: boolean;
   topLogprobs?: number;
   stop?: string[];
-  /// Reasoning models only (Groq gpt-oss, AUG-164); omitted for llama-server.
-  reasoningEffort?: 'low' | 'medium' | 'high';
   timeoutMs?: number;
   signal?: AbortSignal;
 }
@@ -84,7 +81,6 @@ export function buildChatCompletionBody(req: ChatCompletionRequest, defaultModel
     max_tokens: req.maxTokens,
     temperature: req.temperature,
     stop: req.stop,
-    reasoning_effort: req.reasoningEffort,
   };
   if (req.logprobs) {
     body.logprobs = true;

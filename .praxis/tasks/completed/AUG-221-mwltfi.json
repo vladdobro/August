@@ -1,0 +1,19 @@
+{
+  "id": "AUG-221-mwltfi",
+  "assignee": "cartographer.json",
+  "priority": "medium",
+  "status": "to_review",
+  "title": "[AUG-221] Update project-context after the Groq removal so it describes local-only transcription and text processing",
+  "why_we_need_this": "AUG-220-h0wb0b removes Groq from August, but `project-context/` still describes it as a Live engine and a text service. Agents read these routes before working on the project, so outdated text would lead them to rely on, or bring back, code that no longer exists. The reason for the decision also has to be kept, so that Groq is not proposed again without new facts.",
+  "acceptance_criteria": "- [ ] These routes no longer describe Groq as a current part of the product: `about`, `ai-assistants`, `architecture`, `frontend-design`, `preferences`, `roadmap`, `transcription`, `transcription/live-transcription`\n- [ ] `transcription/live-transcription` describes the Live flow as it works after AUG-218, AUG-219 and AUG-220: local whisper with the loaded model, behaviour on chunk failures, logging\n- [ ] The decision is recorded once, with its date (2026-12-28) and reason: 100 speech requests per day per model on the user's account, about 5-7 minutes of Live\n- [ ] `preferences` lists the removed settings and what happens to saved values on upgrade\n- [ ] The research routes `phantom-lines-research` and `semantic-confidence-research` keep their findings; Groq is marked there as removed where it reads as current\n- [ ] Every remaining mention of Groq in `project-context/` is clearly history, and every changed statement was checked against the code",
+  "important_constraints": "- Order: 4/4. Depends on: AUG-220-h0wb0b (start only after it is done; describe the actual code, not the plan). Related: AUG-218-zhytrj, AUG-219-8zep6u.\n- Context route: edit files in `project-context/` only; code is read only to verify facts.\n- @context-router.md in the repository root also mentions Groq but is outside `project-context/`: do not edit it here, report what has to change.\n- Follow the format rules of the existing routes.",
+  "labels": [
+    "documentation",
+    "live-transcription",
+    "route:context"
+  ],
+  "on_hold_reason": "",
+  "contextRouterIncluded": true,
+  "created_at": 1798464573728,
+  "column_entered_at": 1798480074088
+}
